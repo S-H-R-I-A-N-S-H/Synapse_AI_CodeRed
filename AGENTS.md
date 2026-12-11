@@ -1,0 +1,95 @@
+# AGENTS.md — Shared Instructions & Live Task Board
+
+> **MANDATORY FIRST STEP:** Every AI agent (across both teammates' Antigravity sessions) **MUST read `AGENTS.md` and `SOURCE.md` completely before starting any task.**
+
+This file is the single source of truth for how AI agents work in this repository, how teammates avoid conflicts, how work is verified, and what is currently **In Progress**, **Next**, and **Done**.
+
+---
+
+## 1. Multi-Agent & Team Coordination Protocol
+
+We use a **shared repository with feature branches per teammate/task** (`<teammate>/<short-task-name>`) plus **explicit task claiming** here:
+
+1. **Read First:** Read `AGENTS.md` and `SOURCE.md` to understand current state, rules, and architecture.
+2. **Claim Before Editing:** Check `## 6. Live Task Board` below. Never pick up a task already marked **In Progress** by another agent/teammate. Move your chosen task to **In Progress** with your `[teammate/agent]` tag and branch name before writing code.
+3. **Stay Scoped:** Only modify files needed for your claimed task. Keep changes small, modular, and easy to review.
+4. **Handoff After Every Task:** Before marking any task done:
+   - **Check for errors:** Run all tests, simulations, and runtime/console checks to verify there are zero syntax, runtime, test, or UI errors. Fix any issues found before proceeding.
+   - Move the task from **In Progress** to **Completed** with a short note on what changed and how it was verified.
+   - Add any newly discovered follow-up work or bugs to **Next Tasks**.
+   - Check `git status` and commit your changes whenever all tests and verification checks pass, or immediately after user approval for changes that do not require testing (e.g., docs or specs).
+
+---
+
+## 2. Tech Stack & Core Guardrails
+
+- **Backend / Simulation:** Python 3.10+ (standard library only; no external `pip` dependencies currently).
+- **Frontend:** Vanilla HTML, CSS, and JavaScript served by `desk.py` from `web/`.
+- **Do Not Invent APIs or Packages:** Never assume a library, helper, or endpoint exists. Verify every import and file path in the repo first. If adding any dependency, confirm with the user first.
+- **Preserve Simulation Contracts:**
+  - `policy.py` must expose `choose_level(state: State) -> int` returning a valid index `0 <= level < len(LEVELS)` (`LEVELS = (300, 750, 1500, 3000, 6000)` kbps).
+  - Keep `baseline(state)` intact so baseline-vs-candidate comparisons remain valid.
+
+---
+
+## 3. Anti-Hallucination & Verification Rules
+
+Never claim a task is complete based on reading code alone—**execute and observe real outputs**:
+
+- **After editing Python simulation/policy code (`policy.py`, `sim.py`, `score.py`, `clips.py`, `trace.py`):**
+  - Run `python sim.py --clip all --trace data/traces/mobile.csv`
+  - Also test against `data/traces/home.csv` and `data/traces/evening.csv` (or custom traces) to check edge cases.
+  - Confirm `choose_level(state)` never raises `ValueError` or crashes on empty `recent_kbps` or low buffer.
+- **After editing `desk.py` or `web/` (`index.html`, `desk.css`, `replay.js`, `player.js`):**
+  - Run `python desk.py` and verify the live app at `http://127.0.0.1:8000/`.
+  - Check browser console for JS/network errors and verify `/replay` responses with real clips/traces.
+  - Verify responsive layout (desktop + mobile widths) and interactive controls (time slider, clip/trace selectors, video playback).
+- **Mandatory Post-Task Error Check (Every Task):**
+  - After finishing *any* task (code, docs, or UI), actively check for errors before reporting completion or committing:
+    - Run unit tests if present (e.g., `python -m unittest discover -s tests`).
+    - Run `python sim.py --clip all --trace data/traces/mobile.csv` to confirm zero crashes or exceptions.
+    - For `desk.py` / `web/` changes, check server logs, `/replay` HTTP responses, and browser console for JS/CSS/network errors.
+  - Never ignore warnings, tracebacks, or failed assertions—fix all errors before marking the task **Completed**.
+- **Repository Hygiene & Commits:**
+  - Run `git status` before committing. Never commit secrets, credentials, `.env` files, temporary CSVs (`replay.csv`), or `__pycache__` artifacts.
+  - Commit changes with a clear, descriptive message whenever all tests and verification checks pass, and commit immediately after user approval for changes that do not require testing (e.g., documentation or spec updates).
+
+---
+
+## 4. UI & Anti-Generic Design Rules (for `web/` work)
+
+When improving or adding viewer-facing controls or charts in `web/`:
+
+- **No Generic AI Templates:** Avoid cookie-cutter card grids, default gray-blue gradients, or unstyled browser defaults. Match and elevate the existing Replay Desk visual language.
+- **Purposeful Hierarchy & Clarity:** Every control, chart, and metric must help explain *why* the policy chose a bitrate, how buffer/stalls evolved, or what trade-off occurred. Never display fake or hardcoded simulation numbers.
+- **Accessibility (WCAG 2.1 AA):**
+  - Maintain >= 4.5:1 text contrast.
+  - Use semantic HTML (`<main>`, `<nav>`, `<button>`, `<label>`) and `aria-label` attributes on icon/slider controls.
+  - Ensure keyboard navigation works for all interactive controls.
+
+---
+
+## 5. Questions & Ambiguity Rule
+
+- Do **not** guess product decisions (such as the final Smart Streaming optimization objective or UI direction). If a requirement is undecided or ambiguous, ask the user before implementing.
+
+---
+
+## 6. Live Task Board
+
+> **Agents:** Update this board when starting a task and immediately after finishing a task.
+
+### In Progress
+- [ ] **Task 2 — Multi-Objective Smart ABR Core (`policy.py`)** `[algo/agent]`: Spec and implement the core multi-objective scoring engine (bandwidth estimator, buffer safety guard, marginal quality/complexity utility, smoothness penalty) with `choose_level(state)` defaulting to `balanced`.
+
+### Next Tasks
+- [ ] **Task 3 — Viewer Modes & Data-Budget Pacing**: Spec and implement configurable modes (`live`, `balanced`, `saver`) and optional `data_cap_mb` pacing via an optional config/wrapper for `desk.py` while keeping `choose_level(state)` unchanged for `sim.py`.
+- [ ] **Task 4 — Explainability & Telemetry Contract (for UI Teammate)**: Spec and expose structured per-segment JSON (`reason_code`, `plain_english`, `factors`, `score_breakdown`) in `/replay` API.
+- [ ] **Task 5 — Benchmark Suite & Trade-Off Report**: Run and verify comparisons across `news`, `football`, `animation` and `mobile.csv`, `home.csv`, `evening.csv`, plus edge-case traces.
+- [ ] **UI Track (Teammate)**: Enhance Replay Desk (`web/`) with non-technical explanations, flowcharts, illustrations, and interactive viewer controls consuming the telemetry API.
+
+### Completed
+- [x] **Task 1 — Simulator Bug Fixes & Regression Tests**: Fixed 1× buffer drain (`sim.py`), target-buffer `startup` timing (`sim.py`), and `bisect_right` edge-rate lookup (`trace.py`). Verified with 5 unit tests in `tests/test_sim_and_trace.py` and `sim.py` across `home.csv`, `mobile.csv`, and `evening.csv`.
+- [x] **Confirm architecture decisions**: Approved fixing all 3 starter bugs with tests first; `choose_level(state)` defaults to Balanced Multi-Objective; `mode`/`data_cap_mb` passed via optional config/wrapper for `desk.py`; `/replay` API will expose structured per-segment JSON (`reason_code`, `plain_english`, `factors`, `score_breakdown`).
+- [x] **Interview & align on project direction**: Confirmed Multi-Objective Smart ABR (live continuity + content/complexity awareness + data-budget pacing + explainable telemetry) and team split (algorithm/telemetry vs. UI). Updated `AGENTS.md` and `SOURCE.md`.
+- [x] **Initialize project documentation (`AGENTS.md` & `SOURCE.md`)**: Created shared agent instructions, verification rules, live task board, and project bible from codebase inspection and team workflow.
