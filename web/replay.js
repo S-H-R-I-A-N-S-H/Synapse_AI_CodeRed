@@ -11,7 +11,7 @@ const MAX_BUFFER_SCALE = 12;
 
 const POLICIES = [
     { key: "baseline", label: "Baseline", color: "#ef4444", dashed: false },
-    { key: "candidate", label: "LAVA (Candidate)", color: "#22d3ee", dashed: true },
+    { key: "candidate", label: "LAVA (Candidate)", color: "#f5a623", dashed: true },
 ];
 
 const METRIC_ROWS = [
@@ -481,8 +481,8 @@ function renderSummaryCards(data) {
         },
     ];
 
-    byId("kpi-grid").innerHTML = cards.map(card => `
-        <article class="kpi-card">
+    byId("kpi-grid").innerHTML = cards.map((card, idx) => `
+        <article class="kpi-card is-entering" style="--i: ${idx}">
             <span class="kpi-label">${escapeHtml(card.label)}</span>
             <strong class="kpi-value ${card.accent}">${escapeHtml(card.formatted)}</strong>
             <span class="kpi-sub">${escapeHtml(card.sub)}</span>
@@ -846,7 +846,7 @@ function updateSliderFill() {
     const max = Number(slider.max) || 1;
     const val = Number(slider.value) || 0;
     const pct = Math.min(100, Math.max(0, (val / max) * 100));
-    slider.style.background = `linear-gradient(90deg, #22d3ee 0%, #22d3ee ${pct}%, rgba(148, 163, 184, 0.2) ${pct}%)`;
+    slider.style.background = `linear-gradient(90deg, #f5a623 0%, #f5a623 ${pct}%, rgba(148, 163, 184, 0.2) ${pct}%)`;
 }
 
 function activeStepIndexAt(steps, cursor) {
@@ -857,6 +857,8 @@ function activeStepIndexAt(steps, cursor) {
     if (upIdx >= 0) return upIdx;
     return steps.length - 1;
 }
+
+let prevFlowBitrate = null;
 
 function renderLavaExplainer(cursor) {
     const box = byId("lava-explainer");
@@ -927,13 +929,20 @@ function renderLavaExplainer(cursor) {
                     <span class="flow-node-sub">${escapeHtml(budgetText)}</span>
                 </div>
             </div>
-            <div class="flow-arrow" aria-hidden="true">&rarr;</div>
+            <div class="flow-arrow" aria-hidden="true">
+                <svg class="flow-svg" viewBox="0 0 56 28" focusable="false">
+                    <path class="flow-svg-rail" d="M2 14 H44"></path>
+                    <path class="flow-svg-stream" d="M2 14 H44"></path>
+                    <polygon class="flow-svg-head" points="42,8 54,14 42,20"></polygon>
+                </svg>
+            </div>
             <div class="flow-output">
                 <span class="lava-reason-badge">${escapeHtml(rc)}</span>
-                <div class="flow-output-kbps">${exp.selected_bitrate_kbps} kbps</div>
+                <div class="flow-output-kbps ${prevFlowBitrate !== null && prevFlowBitrate !== exp.selected_bitrate_kbps ? "is-updated" : ""}">${exp.selected_bitrate_kbps} kbps</div>
                 <p class="lava-plain">${escapeHtml(exp.plain_english)}</p>
             </div>
         `;
+        prevFlowBitrate = exp.selected_bitrate_kbps;
     }
 }
 
@@ -1115,12 +1124,12 @@ function draw() {
         drawLine(clipSeriesToTime(netPts, cutoffTime), "rgba(148, 163, 184, 0.55)", false, 1.75, "transparent");
     }
     drawLine(visibleBase, "#ef4444", false, 3.2, "rgba(239, 68, 68, 0.35)");
-    drawLine(visibleCand, "#22d3ee", true, 2.6, "rgba(34, 211, 238, 0.4)");
+    drawLine(visibleCand, "#f5a623", true, 2.6, "rgba(245, 166, 35, 0.4)");
 
     if (drawProgress < 1 && visibleBase.length && visibleCand.length) {
         const [bt, by] = visibleBase[visibleBase.length - 1];
         const [ct, cy] = visibleCand[visibleCand.length - 1];
-        for (const [pt, py, color] of [[bt, by, "#ef4444"], [ct, cy, "#22d3ee"]]) {
+        for (const [pt, py, color] of [[bt, by, "#ef4444"], [ct, cy, "#f5a623"]]) {
             context.save();
             context.beginPath();
             context.fillStyle = color;
@@ -1145,7 +1154,7 @@ function draw() {
 
     const baseAtCursor = cumulativeAt(basePts, cursor);
     const candAtCursor = cumulativeAt(candPts, cursor);
-    for (const [val, color] of [[baseAtCursor, "#ef4444"], [candAtCursor, "#22d3ee"]]) {
+    for (const [val, color] of [[baseAtCursor, "#ef4444"], [candAtCursor, "#f5a623"]]) {
         context.beginPath();
         context.fillStyle = color;
         context.arc(cursorX, yOf(val), 4.5, 0, Math.PI * 2);
@@ -1399,6 +1408,10 @@ async function run(userTriggered = false) {
 
         if (skeleton) skeleton.hidden = true;
         resultsEl.hidden = false;
+        requestAnimationFrame(() => {
+            const curTab = document.querySelector(".chart-tabs .chart-tab.is-active");
+            if (curTab) syncTabGlider(curTab.closest(".chart-tabs"), curTab);
+        });
 
         renderSummaryCards(data);
         renderMetricsTable(data);
@@ -1537,6 +1550,50 @@ function jumpToKeyDifference() {
     draw();
 }
 
+function syncTabGlider(container, activeBtn) {
+    if (!container || !activeBtn) return;
+    let glider = container.querySelector(".tab-glider");
+    if (!glider) {
+        glider = document.createElement("span");
+        glider.className = "tab-glider";
+        glider.setAttribute("aria-hidden", "true");
+        container.prepend(glider);
+    }
+    glider.style.width = `${activeBtn.offsetWidth}px`;
+    glider.style.height = `${activeBtn.offsetHeight}px`;
+    glider.style.transform = `translate(${activeBtn.offsetLeft}px, ${activeBtn.offsetTop}px)`;
+    glider.classList.add("is-ready");
+}
+
+function initAnimatedInteractions() {
+    const chartTabsBox = document.querySelector(".chart-tabs");
+    const activeChartTab = chartTabsBox?.querySelector(".chart-tab.is-active");
+    if (chartTabsBox && activeChartTab) {
+        requestAnimationFrame(() => syncTabGlider(chartTabsBox, activeChartTab));
+    }
+
+    window.addEventListener("resize", () => {
+        const curTab = document.querySelector(".chart-tabs .chart-tab.is-active");
+        if (curTab) syncTabGlider(curTab.closest(".chart-tabs"), curTab);
+    });
+
+    document.querySelectorAll(".topbar-nav .nav-link").forEach(link => {
+        link.addEventListener("click", () => {
+            document.querySelectorAll(".topbar-nav .nav-link").forEach(n => n.classList.toggle("is-active", n === link));
+        });
+    });
+
+    if (!prefersReducedMotion()) {
+        document.addEventListener("mousemove", event => {
+            const card = event.target?.closest?.(".kpi-card, .flow-node");
+            if (!card) return;
+            const rect = card.getBoundingClientRect();
+            card.style.setProperty("--mx", `${event.clientX - rect.left}px`);
+            card.style.setProperty("--my", `${event.clientY - rect.top}px`);
+        }, { passive: true });
+    }
+}
+
 document.querySelectorAll(".chart-tab").forEach(tab => {
     tab.addEventListener("click", () => {
         chartView = tab.dataset.view || "bitrate";
@@ -1545,6 +1602,13 @@ document.querySelectorAll(".chart-tab").forEach(tab => {
             btn.classList.toggle("is-active", active);
             btn.setAttribute("aria-pressed", active ? "true" : "false");
         });
+        syncTabGlider(tab.closest(".chart-tabs"), tab);
+        const wrap = canvas?.closest(".canvas-wrap");
+        if (wrap) {
+            wrap.classList.remove("is-swapping");
+            void wrap.offsetWidth;
+            wrap.classList.add("is-swapping");
+        }
         const titles = {
             bitrate: "Bitrate & Network Timeline",
             buffer: "Playback Buffer Depth",
@@ -1564,6 +1628,8 @@ document.querySelectorAll(".chart-tab").forEach(tab => {
 
 document.querySelectorAll(".preset-btn").forEach(btn => {
     btn.addEventListener("click", () => {
+        document.querySelectorAll(".preset-btn").forEach(b => b.classList.toggle("is-active-preset", b === btn));
+        syncTabGlider(btn.closest(".preset-bar"), btn);
         stopAutoScrub();
         if (byId("clip") && btn.dataset.clip) byId("clip").value = btn.dataset.clip;
         if (byId("trace") && btn.dataset.trace) byId("trace").value = btn.dataset.trace;
@@ -1573,6 +1639,8 @@ document.querySelectorAll(".preset-btn").forEach(btn => {
     });
 });
 
+initAnimatedInteractions();
+
 byId("scrub-play")?.addEventListener("click", toggleAutoScrub);
 byId("scrub-prev")?.addEventListener("click", () => stepSegment(-1));
 byId("scrub-next")?.addEventListener("click", () => stepSegment(1));
@@ -1580,6 +1648,8 @@ byId("scrub-diff")?.addEventListener("click", jumpToKeyDifference);
 
 controls.addEventListener("submit", event => {
     event.preventDefault();
+    document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("is-active-preset"));
+    document.querySelector(".preset-bar .tab-glider")?.classList.remove("is-ready");
     stopAutoScrub();
     run(true);
 });
