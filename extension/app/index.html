@@ -39,45 +39,123 @@
           <button id="run-btn" type="submit">Run</button>
         </div>
       </form>
+
+      <div class="upload-row">
+        <label class="upload-control">
+          <span>Upload custom trace CSV (<code>time_s,kbps</code>)</span>
+          <input id="trace-upload" type="file" accept=".csv,text/csv">
+        </label>
+        <p id="upload-status" class="upload-status" role="status" aria-live="polite"></p>
+      </div>
+
       <p id="status" class="status" role="status" aria-live="polite">Loading bundled clips and traces…</p>
+    </section>
+
+    <section id="empty-state" class="panel empty-state" hidden aria-live="polite">
+      <h2>No simulation data to display</h2>
+      <p id="empty-message">Select a clip and trace, or upload a valid CSV trace to run a simulation.</p>
     </section>
 
     <div id="results" class="results-stack" hidden>
       <section class="panel summary-panel" aria-labelledby="summary-heading">
-        <h2 id="summary-heading">Summary Comparison</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Metric</th>
-                <th scope="col" id="col-a" class="col-a">Policy A</th>
-                <th scope="col" id="col-b" class="col-b">Policy B</th>
-                <th scope="col">Delta (B − A)</th>
-              </tr>
-            </thead>
-            <tbody id="summary-body"></tbody>
-          </table>
+        <div class="section-head">
+          <h2 id="summary-heading">Summary Comparison</h2>
+          <p class="summary-legend">
+            <span class="badge badge-a" id="summary-label-a">Policy A</span>
+            <span class="badge badge-b" id="summary-label-b">Policy B</span>
+          </p>
+        </div>
+        <div id="summary-cards" class="cards-grid"></div>
+        <details class="table-details">
+          <summary>Full metric table</summary>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Metric</th>
+                  <th scope="col" id="col-a" class="col-a">Policy A</th>
+                  <th scope="col" id="col-b" class="col-b">Policy B</th>
+                  <th scope="col">Delta (B − A)</th>
+                </tr>
+              </thead>
+              <tbody id="summary-body"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+
+      <section class="panel preview-panel" aria-labelledby="preview-heading">
+        <div class="section-head">
+          <h2 id="preview-heading">Quality &amp; Stall Preview</h2>
+          <span class="disclaimer">Illustration, not real video</span>
+        </div>
+        <div class="preview-grid">
+          <figure class="preview-card">
+            <figcaption class="preview-caption">
+              <span class="col-a" id="preview-title-a">Policy A</span>
+              <span class="preview-meta" id="preview-meta-a">—</span>
+            </figcaption>
+            <canvas id="preview-a" class="preview-canvas" width="320" height="180" aria-label="Policy A visual quality preview"></canvas>
+          </figure>
+          <figure class="preview-card">
+            <figcaption class="preview-caption">
+              <span class="col-b" id="preview-title-b">Policy B</span>
+              <span class="preview-meta" id="preview-meta-b">—</span>
+            </figcaption>
+            <canvas id="preview-b" class="preview-canvas" width="320" height="180" aria-label="Policy B visual quality preview"></canvas>
+          </figure>
         </div>
       </section>
 
       <section class="panel charts-panel" aria-labelledby="charts-heading">
         <div class="charts-header">
           <h2 id="charts-heading">Playback Timeline</h2>
-          <p class="legend">
-            <span class="legend-net">Network (kbps)</span>
-            <span class="legend-a" id="legend-a">Policy A</span>
-            <span class="legend-b" id="legend-b">Policy B</span>
-            <span class="legend-stall">Stall</span>
-          </p>
+          <div class="legend" aria-label="Chart legend">
+            <span class="legend-item"><i class="swatch swatch-net"></i>Network (kbps)</span>
+            <span class="legend-item col-a"><i class="swatch swatch-a"></i><span id="legend-a">Policy A</span></span>
+            <span class="legend-item col-b"><i class="swatch swatch-b"></i><span id="legend-b">Policy B</span></span>
+            <span class="legend-item legend-stall"><i class="swatch swatch-stall"></i>Stall period</span>
+          </div>
         </div>
+
         <div class="chart-frame">
-          <canvas id="timeline-canvas" role="img" aria-label="Aligned bandwidth, buffer, and selected bitrate tracks with stall markers."></canvas>
+          <canvas id="timeline-canvas" role="img" aria-label="Shared time axis charts for network kbps, buffer seconds, and selected bitrate per segment with shaded stall periods."></canvas>
         </div>
-        <label class="scrubber">
-          <span>Inspect time</span>
-          <input id="time-slider" type="range" min="0" max="1" step="0.1" value="0">
-          <output id="time-readout" for="time-slider"></output>
-        </label>
+
+        <div class="transport">
+          <div class="transport-buttons">
+            <button id="play-btn" type="button" class="btn-secondary">Play</button>
+            <button id="pause-btn" type="button" class="btn-secondary" disabled>Pause</button>
+          </div>
+          <div class="speed-group" role="group" aria-label="Playback speed">
+            <button type="button" class="btn-speed" data-speed="1" aria-pressed="true">1x</button>
+            <button type="button" class="btn-speed" data-speed="4" aria-pressed="false">4x</button>
+            <button type="button" class="btn-speed" data-speed="16" aria-pressed="false">16x</button>
+          </div>
+          <label class="scrubber-input">
+            <span class="sr-only">Inspect time</span>
+            <input id="time-slider" type="range" min="0" max="1" step="0.05" value="0">
+          </label>
+        </div>
+
+        <div class="cursor-readout" id="cursor-readout">
+          <div class="readout-cell">
+            <span class="readout-label">Cursor</span>
+            <strong id="readout-time">0.0 s</strong>
+          </div>
+          <div class="readout-cell">
+            <span class="readout-label">Network</span>
+            <strong id="readout-net">—</strong>
+          </div>
+          <div class="readout-cell">
+            <span class="readout-label col-a">Policy A</span>
+            <strong id="readout-a">—</strong>
+          </div>
+          <div class="readout-cell">
+            <span class="readout-label col-b">Policy B</span>
+            <strong id="readout-b">—</strong>
+          </div>
+        </div>
       </section>
     </div>
   </main>

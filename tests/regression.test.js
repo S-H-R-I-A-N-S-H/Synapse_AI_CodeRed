@@ -5,7 +5,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { LEVELS, baseline, chooseLevel } from "../extension/engine/policy.js";
-import { formatStepsCsv, roundHalfToEven, summarize } from "../extension/engine/score.js";
+import {
+  computePlaybackStats,
+  formatStepsCsv,
+  roundHalfToEven,
+  samplePlaybackAt,
+  summarize,
+} from "../extension/engine/score.js";
 import { parseClips, simulate } from "../extension/engine/sim.js";
 import { createTrace, parseTrace } from "../extension/engine/trace.js";
 
@@ -262,4 +268,40 @@ test("Regression: bad inputs fail clearly and trace ending at 0 kbps never loops
     rebuffer_ratio: 0,
     startup_s: 0,
   });
+});
+
+test("Regression: computePlaybackStats and samplePlaybackAt report stalls, switches, and cursor buffer", () => {
+  const trace = createTrace([
+    [0, 300],
+    [8, 240],
+    [13, 80],
+    [28, 3000],
+  ]);
+  const run = simulate({
+    clip: makeClip(5),
+    trace,
+    policy: (state) => (state.segment_index === 4 ? 2 : 0),
+  });
+  const stats = computePlaybackStats(run);
+  assert.equal(stats.stall_count, 1);
+  assertClose(stats.total_stall_s, 8.0);
+  assert.equal(stats.quality_switches, 1);
+
+  // During startup buffering before playback_start (8s): not stalling
+  const startupSample = samplePlaybackAt(run, 2.0);
+  assert.equal(startupSample.phase, "buffering");
+  assert.equal(startupSample.isStalling, false);
+  assertClose(startupSample.bufferS, 0);
+
+  // Inside stall interval [13 + 7, 28] => at t=22s, buffer=0 and isStalling=true
+  const stallSample = samplePlaybackAt(run, 22.0);
+  assert.equal(stallSample.phase, "stalled");
+  assert.equal(stallSample.isStalling, true);
+  assertClose(stallSample.bufferS, 0);
+
+  // After playback ends
+  const endSample = samplePlaybackAt(run, run.ended_at + 5);
+  assert.equal(endSample.phase, "ended");
+  assert.equal(endSample.isStalling, false);
+  assertClose(endSample.bufferS, 0);
 });

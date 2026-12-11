@@ -70,18 +70,29 @@ test("app/index.html is MV3 CSP-compliant with no inline scripts, handlers, or C
   assert.ok(fs.existsSync(path.join(EXT_DIR, "app", "app.css")));
   assert.ok(fs.existsSync(path.join(EXT_DIR, "app", "app.js")));
 
-  // Required controls, summary area, and chart area exist.
+  // Required controls, summary area, preview panel, and chart area exist.
   for (const id of [
     "clip-select",
     "trace-select",
     "policy-a-select",
     "policy-b-select",
     "run-btn",
+    "trace-upload",
+    "summary-cards",
     "summary-body",
+    "preview-a",
+    "preview-b",
     "timeline-canvas",
+    "play-btn",
+    "pause-btn",
+    "time-slider",
   ]) {
     assert.ok(html.includes(`id="${id}"`), `Missing element #${id}`);
   }
+  assert.ok(html.includes("Illustration, not real video"), "Missing preview disclaimer");
+
+  const appJs = fs.readFileSync(path.join(EXT_DIR, "app", "app.js"), "utf8");
+  assert.doesNotMatch(appJs, /innerHTML|outerHTML|insertAdjacentHTML/, "must render user text with textContent only");
 });
 
 test("all ES module imports and relative data fetch URLs resolve on disk", () => {
