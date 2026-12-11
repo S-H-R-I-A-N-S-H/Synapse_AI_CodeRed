@@ -1,6 +1,10 @@
 from dataclasses import dataclass
+import math
 
 from clips import LEVELS, SECONDS
+
+SEGMENT_SIZES_MB = tuple(bitrate * SECONDS / 8000.0 for bitrate in LEVELS)
+_LOG_ONE_PLUS_BETA = math.log(1.0 + 4.0)
 
 
 @dataclass(frozen=True)
@@ -13,70 +17,338 @@ class State:
     previous_level: int | None
 
 
-def baseline(state):
-    """Fixed throughput-based reference policy using 75% of recent mean bandwidth."""
+@dataclass(frozen=True)
+class ModeParams:
+    name: str
+    b_target: float
+    b_crit: float
+    v_lyap: float
+    w_stall: float
+    w_drain: float
+    kappa_cv: float
+    eta_mode: float
+    w_up: float
+    w_down: float
+    hysteresis: float
+    alpha_c: float
+    i_cold: int
+
+
+MODES: dict[str, ModeParams] = {
+    "live": ModeParams(
+        name="live",
+        b_target=8.0,
+        b_crit=4.0,
+        v_lyap=1.2,
+        w_stall=3.5,
+        w_drain=0.40,
+        kappa_cv=0.65,
+        eta_mode=0.015,
+        w_up=0.045,
+        w_down=0.030,
+        hysteresis=0.015,
+        alpha_c=0.35,
+        i_cold=2,
+    ),
+    "balanced": ModeParams(
+        name="balanced",
+        b_target=10.0,
+        b_crit=3.5,
+        v_lyap=1.5,
+        w_stall=2.5,
+        w_drain=0.30,
+        kappa_cv=0.50,
+        eta_mode=0.035,
+        w_up=0.045,
+        w_down=0.025,
+        hysteresis=0.015,
+        alpha_c=0.55,
+        i_cold=2,
+    ),
+    "saver": ModeParams(
+        name="saver",
+        b_target=10.0,
+        b_crit=3.5,
+        v_lyap=1.5,
+        w_stall=2.2,
+        w_drain=0.25,
+        kappa_cv=0.55,
+        eta_mode=0.160,
+        w_up=0.055,
+        w_down=0.020,
+        hysteresis=0.020,
+        alpha_c=0.50,
+        i_cold=1,
+    ),
+}
+
+
+@dataclass(frozen=True)
+class RungScore:
+    level: int
+    utility: float
+    stall_penalty: float
+    data_cost: float
+    smoothness_penalty: float
+    total: float
+    projected_post_dl_buffer_s: float
+
+
+@dataclass(frozen=True)
+class DecisionContext:
+    selected_level: int
+    c_safe_kbps: float
+    cv: float
+    cliff_active: bool
+    cold_start_capped: bool
+    feasible_levels: tuple[int, ...]
+    scores: dict[int, RungScore]
+
+
+def get_mode_params(mode: str) -> ModeParams:
+    """Return calibrated LAVA parameters for a viewer mode."""
+    if mode not in MODES:
+        valid = ", ".join(MODES)
+        raise ValueError(f"Unknown mode '{mode}'; choose {valid}.")
+    return MODES[mode]
+
+
+def estimate_safe_bandwidth(
+    recent_kbps: tuple[float, ...],
+    params: ModeParams,
+) -> tuple[float, float, bool]:
+    """Estimate conservative safe bandwidth (kbps), CV, and cliff state."""
+    n = len(recent_kbps)
+    if n == 0:
+        return 1.25 * LEVELS[params.i_cold], 0.50, False
+    if n == 1:
+        x0 = max(50.0, float(recent_kbps[0]))
+        return 0.78 * x0, 0.35, False
+
+    samples = [max(50.0, float(rate)) for rate in recent_kbps[-3:]]
+    weights = [1.5 ** idx for idx in range(len(samples))]
+    h_rec = sum(weights) / sum(w / x for w, x in zip(weights, samples))
+    mean_x = sum(samples) / len(samples)
+    var_x = sum((x - mean_x) ** 2 for x in samples) / len(samples)
+    cv = math.sqrt(var_x) / max(mean_x, 1e-6)
+
+    prior_mean = sum(samples[:-1]) / (len(samples) - 1)
+    cliff_active = samples[-1] < 0.65 * prior_mean
+    if cliff_active:
+        h_rec = min(h_rec, 0.85 * samples[-1] + 0.15 * h_rec)
+        phi_cliff = 0.90
+    else:
+        phi_cliff = 1.0
+
+    lcb = max(0.50, 1.0 - params.kappa_cv * min(cv, 1.0))
+    c_safe = h_rec * lcb * phi_cliff
+    return c_safe, cv, cliff_active
+
+
+def concave_utility(quality_val: float, complexity: float, alpha_c: float) -> float:
+    """Compute diminishing-returns perceptual utility scaled by scene complexity."""
+    q_norm = max(0.0, min(100.0, float(quality_val))) / 100.0
+    u_conc = math.log(1.0 + 4.0 * q_norm) / _LOG_ONE_PLUS_BETA
+    c_clamped = max(0.0, min(1.0, float(complexity)))
+    return u_conc * (1.0 - 0.40 * alpha_c + alpha_c * c_clamped)
+
+
+def buffer_penalty(
+    level: int,
+    buffer_s: float,
+    c_safe_kbps: float,
+    params: ModeParams,
+) -> tuple[float, float]:
+    """Compute hybrid Lyapunov queue pressure plus quadratic critical-floor barrier."""
+    d_hat = SECONDS * (LEVELS[level] / max(c_safe_kbps, 1.0))
+    b_next = buffer_s - d_hat
+    stall = max(0.0, d_hat - buffer_s)
+    g_t = max(0.0, (params.b_target - buffer_s) / params.b_target)
+    crit = max(0.0, (params.b_crit - b_next) / params.b_crit)
+    delta = max(0.0, d_hat / SECONDS - 1.0)
+
+    p_buf = (
+        params.w_stall * (0.35 * crit * crit + stall / SECONDS)
+        + (g_t / params.v_lyap) * (d_hat / SECONDS) * params.w_drain
+        + delta * (0.15 + 0.65 * g_t)
+    )
+    return p_buf, b_next
+
+
+def smoothness_penalty(
+    level: int,
+    prev_level: int | None,
+    quality: tuple[float, ...],
+    buffer_s: float,
+    c_safe_kbps: float,
+    params: ModeParams,
+) -> float:
+    """Compute JND-normalized switching friction with emergency downshift waiver."""
+    if prev_level is None or level == prev_level:
+        return 0.0
+    m_step = 0.5 * (abs(quality[level] - quality[prev_level]) / 25.0) + 0.5 * abs(level - prev_level)
+    if level > prev_level:
+        return params.w_up * m_step + params.hysteresis
+
+    d_hat_prev = SECONDS * (LEVELS[prev_level] / max(c_safe_kbps, 1.0))
+    b_next_prev = buffer_s - d_hat_prev
+    eps_emerg = 1.0 if b_next_prev > params.b_crit else max(0.0, b_next_prev / params.b_crit)
+    return params.w_down * m_step * eps_emerg
+
+
+def score_rung(
+    level: int,
+    state: State,
+    params: ModeParams,
+    c_safe_kbps: float,
+    lam_mb: float,
+) -> RungScore:
+    """Score a single candidate bitrate rung in LAVA's additive QoE currency."""
+    utility = concave_utility(state.quality[level], state.complexity, params.alpha_c)
+    p_buf, b_next = buffer_penalty(level, state.buffer_s, c_safe_kbps, params)
+    data_cost = (params.eta_mode + lam_mb) * SEGMENT_SIZES_MB[level]
+    p_smooth = smoothness_penalty(
+        level, state.previous_level, state.quality, state.buffer_s, c_safe_kbps, params
+    )
+    total = utility - p_buf - data_cost - p_smooth
+    return RungScore(
+        level=level,
+        utility=utility,
+        stall_penalty=p_buf,
+        data_cost=data_cost,
+        smoothness_penalty=p_smooth,
+        total=total,
+        projected_post_dl_buffer_s=b_next,
+    )
+
+
+def decide_level(
+    state: State,
+    mode: str = "balanced",
+    lam_mb: float = 0.0,
+    max_allowed_level: int = len(LEVELS) - 1,
+) -> tuple[int, DecisionContext]:
+    """Select optimal feasible bitrate rung and return full scoring context."""
+    params = get_mode_params(mode)
+    c_safe_kbps, cv, cliff_active = estimate_safe_bandwidth(state.recent_kbps, params)
+
+    cold_start_capped = len(state.recent_kbps) == 0
+    upper_bound = min(max_allowed_level, params.i_cold if cold_start_capped else len(LEVELS) - 1)
+    upper_bound = max(0, upper_bound)
+    feasible = tuple(range(upper_bound + 1))
+
+    scores = {
+        idx: score_rung(idx, state, params, c_safe_kbps, lam_mb)
+        for idx in range(len(LEVELS))
+    }
+    best_level = max(feasible, key=lambda idx: scores[idx].total)
+    ctx = DecisionContext(
+        selected_level=best_level,
+        c_safe_kbps=c_safe_kbps,
+        cv=cv,
+        cliff_active=cliff_active,
+        cold_start_capped=cold_start_capped,
+        feasible_levels=feasible,
+        scores=scores,
+    )
+    return best_level, ctx
+
+
+def baseline(state: State) -> int:
     if not state.recent_kbps:
         return 0
     estimates = state.recent_kbps[-3:]
-    budget = .75 * sum(estimates) / len(estimates)
+    budget = 0.75 * sum(estimates) / len(estimates)
     feasible = [index for index, bitrate in enumerate(LEVELS) if bitrate <= budget]
     return feasible[-1] if feasible else 0
 
 
-def _estimate_bandwidth(recent_kbps):
-    """Estimate safe bandwidth using harmonic mean with fast drop reaction."""
-    recent = recent_kbps[-3:]
-    harmonic = len(recent) / sum(1.0 / rate for rate in recent)
-    last_rate = recent[-1]
-    if len(recent) >= 2:
-        prev_avg = sum(recent[:-1]) / len(recent[:-1])
-        if last_rate < 0.75 * prev_avg:
-            return min(harmonic, last_rate * 1.05)
-    return harmonic
+def choose_level(state: State) -> int:
+    level, _ = decide_level(state, mode="balanced")
+    return int(level)
 
 
-def _safety_factor(buffer_s):
-    """Scale throughput headroom conservatively at low buffer, more freely when buffered."""
-    if buffer_s < 5.0:
-        return 0.52
-    if buffer_s < 8.0:
-        return 0.65
-    if buffer_s < 10.5:
-        return 0.75
-    return 0.80
+@dataclass(frozen=True)
+class StepRecord:
+    state: State
+    context: DecisionContext
+    lam_mb: float
+    budget_max_level: int
 
 
-def choose_level(state):
-    """Buffer-, throughput-, and complexity-aware adaptive bitrate policy."""
-    if not state.recent_kbps:
-        return 0
+class LAVAController:
+    """Stateful LAVA session controller supporting viewer modes and MB data-cap pacing."""
 
-    # Keep pre-buffering segments modest so playback starts quickly.
-    if state.segment_index < 2 and state.buffer_s < 8.0:
-        return 1 if state.recent_kbps[-1] >= 2500 else 0
+    def __init__(
+        self,
+        mode: str = "balanced",
+        data_cap_mb: float | None = None,
+        total_segments: int | None = None,
+    ) -> None:
+        self.params = get_mode_params(mode)
+        self.mode = self.params.name
+        if data_cap_mb is not None:
+            if not math.isfinite(data_cap_mb) or data_cap_mb <= 0:
+                raise ValueError("data_cap_mb must be a positive finite number.")
+            if total_segments is None or total_segments < 1:
+                raise ValueError("total_segments >= 1 is required when data_cap_mb is set.")
+            self.data_cap_mb: float | None = float(data_cap_mb)
+            self.total_segments: int | None = int(total_segments)
+            self.remaining_mb: float | None = float(data_cap_mb)
+            avg_allowance = self.remaining_mb / self.total_segments
+            self.lam_mb = max(0.0, 0.25 * (1.0 - avg_allowance / 1.5))
+        else:
+            self.data_cap_mb = None
+            self.total_segments = total_segments
+            self.remaining_mb = None
+            self.lam_mb = 0.0
+        self.history: list[StepRecord] = []
 
-    est_bw = _estimate_bandwidth(state.recent_kbps)
-    budget = est_bw * _safety_factor(state.buffer_s)
-    feasible = [index for index, bitrate in enumerate(LEVELS) if bitrate <= budget]
-    target = feasible[-1] if feasible else 0
+    def _budget_max_level(self, segment_index: int) -> int:
+        if self.remaining_mb is None or self.total_segments is None:
+            return len(LEVELS) - 1
+        n_rem = max(1, self.total_segments - segment_index)
+        max_seg_mb = max(
+            SEGMENT_SIZES_MB[0],
+            self.remaining_mb - (n_rem - 1) * SEGMENT_SIZES_MB[0],
+        )
+        allowed = [idx for idx, size in enumerate(SEGMENT_SIZES_MB) if size <= max_seg_mb + 1e-9]
+        return allowed[-1] if allowed else 0
 
-    # When buffer is critically low, ensure download time fits comfortably inside remaining buffer.
-    last_rate = max(state.recent_kbps[-1], 1.0)
-    if state.buffer_s < 5.5 and target > 0:
-        while target > 0 and (LEVELS[target] * SECONDS / last_rate) > state.buffer_s * 0.70:
-            target -= 1
+    def __call__(self, state: State) -> int:
+        max_allowed = self._budget_max_level(state.segment_index)
+        level, ctx = decide_level(
+            state,
+            mode=self.mode,
+            lam_mb=self.lam_mb,
+            max_allowed_level=max_allowed,
+        )
+        self.history.append(
+            StepRecord(
+                state=state,
+                context=ctx,
+                lam_mb=self.lam_mb,
+                budget_max_level=max_allowed,
+            )
+        )
+        if self.remaining_mb is not None and self.total_segments is not None:
+            chosen_mb = SEGMENT_SIZES_MB[level]
+            n_rem = max(1, self.total_segments - state.segment_index)
+            if n_rem > 1:
+                b_bar_rem = max(
+                    SEGMENT_SIZES_MB[0],
+                    (self.remaining_mb - chosen_mb) / (n_rem - 1),
+                )
+                grad = (chosen_mb - b_bar_rem) / max(b_bar_rem, 0.15)
+                self.lam_mb = min(5.0, max(0.0, self.lam_mb + 0.12 * grad))
+            self.remaining_mb = max(0.0, self.remaining_mb - chosen_mb)
+        return int(level)
 
-    # Avoid spending 2x data on low-complexity segments when marginal quality gain is small.
-    if target >= 3 and state.complexity < 0.35:
-        gain = state.quality[target] - state.quality[target - 1]
-        if gain < 6.0 and state.quality[target - 1] >= 85.0:
-            target -= 1
 
-    # Dampen upward switches while buffer is still recovering to avoid oscillation.
-    if state.previous_level is not None and target > state.previous_level:
-        if state.buffer_s < 6.5:
-            target = state.previous_level
-        elif target > state.previous_level + 1 and state.buffer_s < 10.5:
-            target = state.previous_level + 1
-
-    return target
+def make_policy(
+    mode: str = "balanced",
+    data_cap_mb: float | None = None,
+    total_segments: int | None = None,
+) -> LAVAController:
+    """Create a configured LAVA policy callable for sim.replay()."""
+    return LAVAController(mode=mode, data_cap_mb=data_cap_mb, total_segments=total_segments)

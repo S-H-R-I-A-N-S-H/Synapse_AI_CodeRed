@@ -27,12 +27,13 @@ The repo lets us run a **baseline** policy and our **candidate** policy side by 
 - Be ready to replay a new/custom network trace and explain the result.
 
 ### Team's Chosen Objective
-- **Status:** `Confirmed — Multi-Objective Smart ABR`
-- **Primary Innovation:** A **Multi-Objective Marginal-Utility Smart ABR** algorithm that solves the core flaw of throughput-only ABR (which is content-blind, buffer-blind, budget-blind, and unexplainable) by jointly optimizing:
-  1. **Live-match continuity & anti-stall protection:** Keep playback moving during bandwidth dips (near-zero stalls) via conservative downward-responsive bandwidth estimation and buffer-level safety margins.
-  2. **Content- & complexity-aware bit allocation:** Spend extra bits where `segment.complexity` and `segment.quality` show real perceptual gain (e.g., fast-motion `football` scenes), and save bits on easier scenes (e.g., `news`).
-  3. **Data-budget / cap-aware pacing:** Support viewer-defined MB data caps and playback modes so the player maximizes quality within a budget.
-  4. **Explainable decision telemetry:** Emit structured per-segment reason codes, factor breakdowns, and plain-English explanations so the UI can explain every decision clearly to non-technical viewers (via simple language, flowcharts, and illustrations).
+- **Status:** `Confirmed — LAVA (Lyapunov-Adaptive Value-Aware Multi-Objective ABR)`
+- **Primary Innovation:** **LAVA** unifies content-aware convex-hull marginal utility, BOLA-inspired Lyapunov buffer control, Robust-MPC stall barriers, asymmetric volatility-discounted throughput estimation, online Lagrangian dual budget pacing, and exact counterfactual explainability into a single additive per-segment optimization:
+  1. **Content- & complexity-aware concave utility:** Log-concave perceptual shaping on `quality[i]` scaled by `complexity` to spend bits where motion/detail gains are real and save MB on calm scenes.
+  2. **Hybrid Lyapunov buffer & stall control:** $(1/V)$-scaled target-buffer pressure paired with a quadratic critical-floor stall barrier.
+  3. **Asymmetric volatility-discounted bandwidth estimation:** Recency-weighted harmonic mean + CV lower-confidence bound + 35% cliff override.
+  4. **Data-budget pacing (Task 3):** Online Lagrangian shadow price $\lambda_t$ + hard feasibility reserve mask when `data_cap_mb` is active.
+  5. **Exact counterfactual explainability (Task 4):** Decomposes the margin over the natural counterfactual rung into `reason_code`, `plain_english`, `factors`, `score_breakdown`, and `counterfactual` for the UI teammate.
 
 ### Team Ownership Split
 - **Algorithm & Telemetry Focus (This Track):** Developing, optimizing, and benchmarking the multi-objective smart ABR policy (`policy.py`) plus exposing clean explainability/telemetry data (`score.py` / `desk.py`).
