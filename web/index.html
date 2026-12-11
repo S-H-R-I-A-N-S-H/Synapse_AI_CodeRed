@@ -64,45 +64,18 @@
       <!-- Hero Video Stage with Bottom-Left Glass Overlay & Right Floating 4-Scenario Stack -->
       <section class="panel glass hero-stage reveal-section" id="sec-player" aria-labelledby="lesson-title">
         <div class="lesson-screen">
-          <video id="sample-video" playsinline muted preload="auto" aria-label="Animated football training drill">
-            <source src="/media/training-ground.mp4" type="video/mp4">
-          </video>
+          <div class="hero-video-frame">
+            <video id="sample-video" playsinline muted preload="auto" aria-label="Animated football training drill">
+              <source src="/media/training-ground.mp4" type="video/mp4">
+            </video>
 
-          <div class="player-meta-bar">
-            <span id="player-quality-chip" class="player-chip">Sample Stream</span>
-            <span id="player-res-chip" class="player-chip muted" hidden></span>
+            <p id="playback-overlay" hidden>
+              <span class="spinner" aria-hidden="true"></span>
+              <span>Buffering · waiting for the next chunk</span>
+            </p>
           </div>
 
-          <p id="playback-overlay" hidden>
-            <span class="spinner" aria-hidden="true"></span>
-            <span>Buffering · waiting for the next chunk</span>
-          </p>
-
-          <!-- Bottom-Left Frosted Glass Overlay (Matching Reference Hero Card) -->
-          <div class="hero-overlay-card">
-            <div class="hero-overlay-copy">
-              <h2 id="lesson-title">Why lower quality can play smoother</h2>
-              <p class="lesson-copy">With <strong>6s</strong> buffered during a slowdown, high quality stalls <strong>3s</strong> while lower quality plays smoothly.</p>
-              <p id="lesson-status" class="lesson-status" role="status">Try both choices under the same simulated slowdown.</p>
-              <div class="play-choices">
-                <button type="button" id="play-high" class="btn btn-primary btn-sm">High Quality</button>
-                <button type="button" id="play-low" class="btn btn-secondary btn-sm">Low Quality</button>
-                <button type="button" id="pause-demo" class="btn btn-ghost btn-sm" disabled>Stop</button>
-              </div>
-              <details class="upload-box">
-                <summary>Upload custom pair</summary>
-                <p class="upload-hint">Choose a clip &gt;6s and a compressed copy.</p>
-                <div class="upload-fields">
-                  <label class="field">Original <input id="own-high" type="file" accept="video/*"></label>
-                  <label class="field">Lower-quality <input id="own-low" type="file" accept="video/*"></label>
-                </div>
-                <button type="button" id="use-sample" class="btn btn-ghost btn-sm" hidden>Restore bundled sample</button>
-              </details>
-            </div>
-            <a href="#sec-analytics" class="circle-cta" aria-label="Jump to interactive timeline">&rarr;</a>
-          </div>
-
-          <!-- Right Floating Stack of 4 Quick Demo Scenarios -->
+          <!-- Right 4-Scenario Stack beside Video -->
           <div class="hero-scenario-stack" role="group" aria-label="Quick demo scenarios">
             <button type="button" class="hero-scenario-card preset-btn" data-clip="football" data-trace="mobile" data-mode="live" data-cap="">
               <span class="scenario-thumb thumb-live" aria-hidden="true">LIVE</span>
@@ -133,6 +106,36 @@
               </span>
             </button>
           </div>
+
+          <!-- Bottom Docked Player Controls -->
+          <div class="hero-overlay-card">
+            <div class="hero-overlay-copy">
+              <div class="hero-dock-head">
+                <h2 id="lesson-title">Why lower quality can play smoother</h2>
+                <div class="player-meta-bar">
+                  <span id="player-quality-chip" class="player-chip">Sample Stream</span>
+                  <span id="player-res-chip" class="player-chip muted" hidden></span>
+                </div>
+              </div>
+              <p class="lesson-copy">With <strong>6s</strong> buffered during a slowdown, high quality stalls <strong>3s</strong> while lower quality plays smoothly.</p>
+              <p id="lesson-status" class="lesson-status" role="status">Try both choices under the same simulated slowdown.</p>
+              <div class="play-choices">
+                <button type="button" id="play-high" class="btn btn-primary btn-sm">High Quality</button>
+                <button type="button" id="play-low" class="btn btn-secondary btn-sm">Low Quality</button>
+                <button type="button" id="pause-demo" class="btn btn-ghost btn-sm" disabled>Stop</button>
+              </div>
+              <details class="upload-box">
+                <summary>Upload custom pair</summary>
+                <p class="upload-hint">Choose a clip &gt;6s and a compressed copy.</p>
+                <div class="upload-fields">
+                  <label class="field">Original <input id="own-high" type="file" accept="video/*"></label>
+                  <label class="field">Lower-quality <input id="own-low" type="file" accept="video/*"></label>
+                </div>
+                <button type="button" id="use-sample" class="btn btn-ghost btn-sm" hidden>Restore bundled sample</button>
+              </details>
+            </div>
+            <a href="#sec-analytics" class="circle-cta" aria-label="Jump to interactive timeline">&rarr;</a>
+          </div>
         </div>
       </section>
 
@@ -143,6 +146,17 @@
           <a href="#sec-comparison" class="circle-arrow-link" aria-label="Jump to detailed comparison">&rarr;</a>
         </div>
         <div id="kpi-grid" class="kpi-grid bento-kpi-grid"></div>
+      </section>
+
+      <!-- Segment Inspector & LAVA Reasons -->
+      <section class="panel glass rail-card inspector-rail-card reveal-section" id="sec-inspector" aria-labelledby="inspector-rail-title">
+        <div class="bento-section-head">
+          <h2 id="inspector-rail-title">Segment Reasons</h2>
+          <a href="#sec-flowchart" class="circle-arrow-link" aria-label="View LAVA decision flowchart">&rarr;</a>
+        </div>
+        <div id="inspector-cards" class="inspector-grid rail-inspector-grid"></div>
+        <div id="lava-explainer" class="lava-explainer" aria-live="polite"></div>
+        <output id="readout" for="time" class="readout-line"></output>
       </section>
     </div>
 
@@ -189,17 +203,6 @@
           <span id="health-pill" class="health-pill is-stable">Stable</span>
         </div>
         <div id="telemetry-grid" class="telemetry-grid rail-telemetry-grid"></div>
-      </section>
-
-      <!-- Rail Card 3: Segment Inspector & LAVA Reasons (Matching "Who to Watch") -->
-      <section class="panel glass rail-card inspector-rail-card reveal-section" id="sec-inspector" aria-labelledby="inspector-rail-title">
-        <div class="bento-section-head">
-          <h2 id="inspector-rail-title">Segment Reasons</h2>
-          <a href="#sec-flowchart" class="circle-arrow-link" aria-label="View LAVA decision flowchart">&rarr;</a>
-        </div>
-        <div id="inspector-cards" class="inspector-grid rail-inspector-grid"></div>
-        <div id="lava-explainer" class="lava-explainer" aria-live="polite"></div>
-        <output id="readout" for="time" class="readout-line"></output>
       </section>
     </aside>
   </div>

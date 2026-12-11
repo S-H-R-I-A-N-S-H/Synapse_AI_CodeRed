@@ -144,15 +144,25 @@
         if (file.type) {
             if (!file.type.startsWith("video/")) return false;
             if (typeof video.canPlayType === "function") {
-                const support = video.canPlayType(file.type);
-                // Some browsers return "" for MKV/MOV even if supported, so only reject explicitly unsupported types if extension also mismatches
-                if (support === "" && !/\.(mp4|webm|ogg|mov|m4v|mkv)$/i.test(file.name || "")) {
-                    return false;
-                }
+                return video.canPlayType(file.type) !== "";
             }
             return true;
         }
-        return /\.(mp4|webm|ogg|mov|m4v|mkv)$/i.test(file.name || "");
+        return /\.(mp4|webm|ogg|m4v)$/i.test(file.name || "");
+    }
+
+    function checkUploadedDuration(blobUrl, fileName) {
+        if (!blobUrl || typeof document.createElement !== "function") return;
+        const probe = document.createElement("video");
+        probe.preload = "metadata";
+        probe.addEventListener("loadedmetadata", () => {
+            if (Number.isFinite(probe.duration) && probe.duration > 0 && probe.duration < 6.5) {
+                status.textContent = `"${fileName}" is shorter than 6.5 seconds; the 6-second slowdown won't trigger.`;
+                notify("warning", "Clip too short", `"${fileName}" is under 6.5 seconds.`);
+            }
+            probe.src = "";
+        }, { once: true });
+        probe.src = blobUrl;
     }
 
     function statusForCustomFiles() {
@@ -204,6 +214,7 @@
         syncButtons();
         updateChoiceVisuals(null);
         status.textContent = statusForCustomFiles();
+        checkUploadedDuration(sources[quality], file.name);
         notify(
             "success",
             quality === "high" ? "Original video uploaded" : "Lower-quality copy uploaded",

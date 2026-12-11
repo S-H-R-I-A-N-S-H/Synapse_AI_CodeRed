@@ -49,35 +49,52 @@ class Desk(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_media(self, path, mime):
-        data = path.read_bytes()
+        total = path.stat().st_size
         range_header = self.headers.get("Range")
         if not range_header or not range_header.startswith("bytes="):
-            self.send(data, mime)
-            return
-        spec = range_header[6:].split(",")[0].strip()
-        start_str, _, end_str = spec.partition("-")
-        total = len(data)
-        try:
-            if start_str == "":
-                suffix = int(end_str)
-                start = max(0, total - suffix)
-                end = total - 1
-            else:
-                start = int(start_str)
-                end = int(end_str) if end_str else total - 1
-        except ValueError:
-            self.send_error(416)
-            return
-        if start < 0 or start >= total or end < start:
-            self.send_error(416)
-            return
-        end = min(end, total - 1)
-        self.send(
-            data[start:end + 1],
-            mime,
-            status=206,
-            extra_headers={"Content-Range": f"bytes {start}-{end}/{total}"},
-        )
+            start, end, status, extra = 0, total - 1, 200, None
+        else:
+            spec = range_header[6:].split(",")[0].strip()
+            start_str, _, end_str = spec.partition("-")
+            try:
+                if start_str == "":
+                    suffix = int(end_str)
+                    if suffix <= 0:
+                        raise ValueError("empty suffix")
+                    start = max(0, total - suffix)
+                    end = total - 1
+                else:
+                    start = int(start_str)
+                    end = int(end_str) if end_str else total - 1
+            except ValueError:
+                self.send_error(416)
+                return
+            if start < 0 or start >= total or end < start:
+                self.send_error(416)
+                return
+            end = min(end, total - 1)
+            status = 206
+            extra = {"Content-Range": f"bytes {start}-{end}/{total}"}
+
+        length = max(0, end - start + 1)
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Accept-Ranges", "bytes")
+        if extra:
+            for key, value in extra.items():
+                self.send_header(key, value)
+        self.end_headers()
+        with path.open("rb") as stream:
+            stream.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = stream.read(min(65536, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
 
     def send_json(self, data, status=200):
         self.send(json.dumps(data, allow_nan=False).encode(), "application/json", status)
@@ -92,6 +109,9 @@ class Desk(BaseHTTPRequestHandler):
                 self.send((UI / filename).read_bytes(), mime)
         elif url.path == "/replay":
             self.replay_request(parse_qs(url.query))
+        elif url.path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
         else:
             self.send_error(404)
 

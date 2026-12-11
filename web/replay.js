@@ -192,6 +192,20 @@ function cumulativeAt(points, time) {
     return points[points.length - 1][1];
 }
 
+function stepAt(points, time) {
+    if (!points.length) return 0;
+    let val = points[0][1];
+    for (let i = 0; i < points.length; i++) {
+        if (points[i][0] <= time + 1e-9) val = points[i][1];
+        else break;
+    }
+    return val;
+}
+
+function seriesValueAt(points, time, view = chartView) {
+    return view === "stalls" ? cumulativeAt(points, time) : stepAt(points, time);
+}
+
 function buildBitrateSeries(steps, totalDuration) {
     if (!steps.length || !replay?.levels) return [[0, 0]];
     const points = [];
@@ -210,11 +224,15 @@ function buildBitrateSeries(steps, totalDuration) {
 function buildBufferSeries(steps, totalDuration) {
     if (!steps.length) return [[0, 0]];
     const points = [[0, 0]];
+    let prevBuf = 0;
     for (const step of steps) {
-        points.push([step.finished_at, step.buffer_s || 0]);
+        const buf = step.buffer_s || 0;
+        points.push([step.finished_at, prevBuf]);
+        points.push([step.finished_at, buf]);
+        prevBuf = buf;
     }
     if (totalDuration > points[points.length - 1][0]) {
-        points.push([totalDuration, 0]);
+        points.push([totalDuration, prevBuf]);
     }
     return points;
 }
@@ -1001,8 +1019,12 @@ function draw() {
     if (!width || !height) return;
 
     const ratio = window.devicePixelRatio || 1;
-    canvas.width = width * ratio;
-    canvas.height = height * ratio;
+    const targetW = Math.round(width * ratio);
+    const targetH = Math.round(height * ratio);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+    }
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
 
     const activeMap = seriesMap[chartView] || seriesMap.stalls;
@@ -1152,8 +1174,8 @@ function draw() {
     context.lineTo(cursorX, bottom);
     context.stroke();
 
-    const baseAtCursor = cumulativeAt(basePts, cursor);
-    const candAtCursor = cumulativeAt(candPts, cursor);
+    const baseAtCursor = seriesValueAt(basePts, cursor);
+    const candAtCursor = seriesValueAt(candPts, cursor);
     for (const [val, color] of [[baseAtCursor, "#ef4444"], [candAtCursor, "#f5a623"]]) {
         context.beginPath();
         context.fillStyle = color;
@@ -1198,8 +1220,8 @@ function handlePointerMove(event) {
     const t = Math.max(0, Math.min(duration, ((px - left) / plotW) * duration));
     hoverTime = t;
     const activeMap = seriesMap[chartView] || seriesMap.stalls;
-    const baseVal = cumulativeAt(activeMap.baseline, t);
-    const candVal = cumulativeAt(activeMap.candidate, t);
+    const baseVal = seriesValueAt(activeMap.baseline, t);
+    const candVal = seriesValueAt(activeMap.candidate, t);
     const rate = networkRateAt(replay.network, t);
     const unit = chartView === "bitrate" ? "kbps" : "s";
     const fmt = v => (chartView === "bitrate" ? v.toFixed(0) : v.toFixed(2));
@@ -1207,7 +1229,7 @@ function handlePointerMove(event) {
     tooltip.innerHTML =
         `<div><strong>${t.toFixed(1)} s</strong> · ${rate.toFixed(0)} kbps</div>` +
         `<div style="color:#fca5a5">Baseline: ${fmt(baseVal)} ${unit}</div>` +
-        `<div style="color:#67e8f9">LAVA: ${fmt(candVal)} ${unit}</div>`;
+        `<div style="color:#f5a623">LAVA: ${fmt(candVal)} ${unit}</div>`;
     tooltip.hidden = false;
 
     const tipW = tooltip.offsetWidth || 170;
@@ -1520,13 +1542,25 @@ function toggleAutoScrub() {
     }, 180);
 }
 
+function snapSliderToStepStart(step) {
+    const up = Math.ceil(step.started_at * 10 - 1e-9) / 10;
+    const chosen = up < step.finished_at ? up : Math.floor(step.started_at * 10 + 1e-9) / 10;
+    return Math.min(duration, Math.max(0, chosen)).toFixed(1);
+}
+
 function stepSegment(delta) {
     if (!replay?.candidate?.steps?.length) return;
     stopAutoScrub();
     const steps = replay.candidate.steps;
-    const idx = activeStepIndexAt(steps, Number(slider.value));
-    const target = Math.max(0, Math.min(steps.length - 1, idx + delta));
-    slider.value = steps[target].started_at.toFixed(1);
+    const prevVal = Number(slider.value);
+    const idx = activeStepIndexAt(steps, prevVal);
+    let target = Math.max(0, Math.min(steps.length - 1, idx + delta));
+    let nextStr = snapSliderToStepStart(steps[target]);
+    if (delta !== 0 && Number(nextStr) === prevVal && target + delta >= 0 && target + delta < steps.length) {
+        target += delta;
+        nextStr = snapSliderToStepStart(steps[target]);
+    }
+    slider.value = nextStr;
     draw();
 }
 
@@ -1546,7 +1580,7 @@ function jumpToKeyDifference() {
             bestIdx = i;
         }
     }
-    slider.value = candSteps[bestIdx].started_at.toFixed(1);
+    slider.value = snapSliderToStepStart(candSteps[bestIdx]);
     draw();
 }
 
@@ -1629,7 +1663,6 @@ document.querySelectorAll(".chart-tab").forEach(tab => {
 document.querySelectorAll(".preset-btn").forEach(btn => {
     btn.addEventListener("click", () => {
         document.querySelectorAll(".preset-btn").forEach(b => b.classList.toggle("is-active-preset", b === btn));
-        syncTabGlider(btn.closest(".preset-bar"), btn);
         stopAutoScrub();
         if (byId("clip") && btn.dataset.clip) byId("clip").value = btn.dataset.clip;
         if (byId("trace") && btn.dataset.trace) byId("trace").value = btn.dataset.trace;
@@ -1649,7 +1682,6 @@ byId("scrub-diff")?.addEventListener("click", jumpToKeyDifference);
 controls.addEventListener("submit", event => {
     event.preventDefault();
     document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("is-active-preset"));
-    document.querySelector(".preset-bar .tab-glider")?.classList.remove("is-ready");
     stopAutoScrub();
     run(true);
 });
