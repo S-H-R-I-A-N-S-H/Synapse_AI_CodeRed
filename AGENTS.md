@@ -1,8 +1,8 @@
-# AGENTS.md — Shared Instructions & Live Task Board
+# AGENTS.md — Shared Instructions, Track Rules & Live Task Board
 
-> **MANDATORY FIRST STEP:** Every AI agent (across both teammates' Antigravity sessions) **MUST read `AGENTS.md` and `SOURCE.md` completely before starting any task.**
+> **MANDATORY FIRST STEP:** Every AI agent (across teammates' Antigravity sessions) **MUST read `AGENTS.md` and `SOURCE.md` completely before starting any task.**
 
-This file is the single source of truth for how AI agents work in this repository, how teammates avoid conflicts, how work is verified, and what is currently **In Progress**, **Next**, and **Done**.
+This file is the single source of truth for how AI agents work in this repository across both tracks (**Python/Web LAVA Simulator & Dashboard** and **Chrome MV3 Extension**), how teammates avoid conflicts, how work is verified, and what is currently **In Progress**, **Next**, and **Done**.
 
 ---
 
@@ -11,7 +11,7 @@ This file is the single source of truth for how AI agents work in this repositor
 We use a **shared repository with feature branches per teammate/task** (`<teammate>/<short-task-name>`) plus **explicit task claiming** here:
 
 1. **Read First:** Read `AGENTS.md` and `SOURCE.md` to understand current state, rules, and architecture.
-2. **Claim Before Editing:** Check `## 6. Live Task Board` below. Never pick up a task already marked **In Progress** by another agent/teammate. Move your chosen task to **In Progress** with your `[teammate/agent]` tag and branch name before writing code.
+2. **Claim Before Editing:** Check `## 7. Live Task Board` below. Never pick up a task already marked **In Progress** by another agent/teammate. Move your chosen task to **In Progress** with your `[teammate/agent]` tag and branch name before writing code.
 3. **Stay Scoped:** Only modify files needed for your claimed task. Keep changes small, modular, and easy to review.
 4. **Handoff After Every Task:** Before marking any task done:
    - **Check for errors:** Run all tests, simulations, and runtime/console checks to verify there are zero syntax, runtime, test, or UI errors. Fix any issues found before proceeding.
@@ -21,7 +21,7 @@ We use a **shared repository with feature branches per teammate/task** (`<teamma
 
 ---
 
-## 2. Tech Stack & Core Guardrails
+## 2. Tech Stack & Core Guardrails (Python / Web LAVA Track)
 
 - **Backend / Simulation:** Python 3.10+ (standard library only; no external `pip` dependencies currently).
 - **Frontend:** Vanilla HTML, CSS, and JavaScript served by `desk.py` from `web/`.
@@ -32,22 +32,38 @@ We use a **shared repository with feature branches per teammate/task** (`<teamma
 
 ---
 
-## 3. Anti-Hallucination & Verification Rules
+## 3. Chrome MV3 Extension Rules (`extension/` & `tests/*.test.js` Track)
+
+These rules govern all work on the Chrome Manifest V3 extension (`extension/`):
+
+1. **Do not modify root reference files when working on the MV3 extension:** Leave `./reference` and root simulation/dashboard files (`clips.py`, `desk.py`, `policy.py`, `record_trace.py`, `score.py`, `sim.py`, `trace.py`, `data/`, `web/`, `START-HERE.md`, `PS.md`, `DEVLOG.md`, `IDEAS.md`) untouched from MV3-extension-only tasks.
+2. **Plain JavaScript ES modules only:** Write extension and engine code in plain JavaScript ES modules (`.js` / `.mjs` with `import`/`export`).
+3. **No frameworks, CDNs, or build step:** Do not introduce npm packages, bundlers, transpilers, CSS/JS frameworks, or external CDN links. Everything must run directly in Chrome Manifest V3 (and Node test runner) without compilation.
+4. **No inline scripts or inline event handlers:** Extension HTML pages must comply with MV3 Content Security Policy — all scripts must be external `.js` module files and all event listeners must be attached via `addEventListener`.
+5. **`extension/engine/` has no DOM or `chrome.*` calls:** Keep simulation, trace parsing, clip parsing, policies, and scoring pure and environment-independent inside `extension/engine/`. No `document`, `window`, `chrome.*`, or `fetch` inside `extension/engine/`.
+6. **Never invent data:** Always load bundled clip/trace data from actual files (`extension/data/clips.json`, `extension/data/traces/*.csv`, or user-supplied inputs). Never fabricate metrics, synthetic quality scores, or mock simulation outputs.
+7. **Never weaken or skip a test to make it pass:** Every test must assert exact expected behavior (full-precision fixture parity or explicit spec criteria). Never delete assertions, widen tolerances to hide regressions, or skip failing tests.
+
+---
+
+## 4. Anti-Hallucination & Verification Rules
 
 Never claim a task is complete based on reading code alone—**execute and observe real outputs**:
 
 - **After editing Python simulation/policy code (`policy.py`, `sim.py`, `score.py`, `clips.py`, `trace.py`):**
-  - Run `python sim.py --clip all --trace data/traces/mobile.csv`
+  - Run `python3 sim.py --clip all --trace data/traces/mobile.csv`
   - Also test against `data/traces/home.csv` and `data/traces/evening.csv` (or custom traces) to check edge cases.
   - Confirm `choose_level(state)` never raises `ValueError` or crashes on empty `recent_kbps` or low buffer.
 - **After editing `desk.py` or `web/` (`index.html`, `desk.css`, `replay.js`, `player.js`):**
-  - Run `python desk.py` and verify the live app at `http://127.0.0.1:8000/`.
+  - Run `python3 desk.py` and verify the live app at `http://127.0.0.1:8000/`.
   - Check browser console for JS/network errors and verify `/replay` responses with real clips/traces.
   - Verify responsive layout (desktop + mobile widths) and interactive controls (time slider, clip/trace selectors, video playback).
+- **After editing `extension/` or JS tests (`tests/*.test.js`):**
+  - Run `node --test` and verify all tests pass with zero failures or skipped assertions.
 - **Mandatory Post-Task Error Check (Every Task):**
   - After finishing *any* task (code, docs, or UI), actively check for errors before reporting completion or committing:
-    - Run unit tests if present (e.g., `python -m unittest discover -s tests`).
-    - Run `python sim.py --clip all --trace data/traces/mobile.csv` to confirm zero crashes or exceptions.
+    - Run Python unit tests (`python3 -m unittest discover -s tests`) and Node extension tests (`node --test`).
+    - Run `python3 sim.py --clip all --trace data/traces/mobile.csv` to confirm zero crashes or exceptions.
     - For `desk.py` / `web/` changes, check server logs, `/replay` HTTP responses, and browser console for JS/CSS/network errors.
   - Never ignore warnings, tracebacks, or failed assertions—fix all errors before marking the task **Completed**.
 - **Repository Hygiene & Commits:**
@@ -56,7 +72,7 @@ Never claim a task is complete based on reading code alone—**execute and obser
 
 ---
 
-## 4. UI & Anti-Generic Design Rules (for `web/` work)
+## 5. UI & Anti-Generic Design Rules (for `web/` work)
 
 When improving or adding viewer-facing controls or charts in `web/`:
 
@@ -69,23 +85,24 @@ When improving or adding viewer-facing controls or charts in `web/`:
 
 ---
 
-## 5. Questions & Ambiguity Rule
+## 6. Questions & Ambiguity Rule
 
 - Do **not** guess product decisions (such as the final Smart Streaming optimization objective or UI direction). If a requirement is undecided or ambiguous, ask the user before implementing.
 
 ---
 
-## 6. Live Task Board
+## 7. Live Task Board
 
 > **Agents:** Update this board when starting a task and immediately after finishing a task.
 
 ### In Progress
-- *(None — Algorithm, Telemetry, and UI Tracks complete!)*
+- *(None — Algorithm, Telemetry, UI, and Chrome MV3 Extension Tracks complete!)*
 
 ### Next Tasks
 - *(None — Ready for hackathon demo & presentation)*
 
 ### Completed
+- [x] **Chrome MV3 Extension Track (`extension/`, `tests/*.test.js`, `SPEC.md`)**: Built client-side Manifest V3 Chrome extension with pure ES-module simulator (`extension/engine/`), custom trace & VMAF CSV imports, Compare view & CSV export, and 44 passing Node tests (`node --test`).
 - [x] **UI Track (Phases 1 & 2)**: Fixed inspector stall/buffer labels, wired LAVA `mode` + `data_cap_mb` + 1-click demo presets, added 3-view timeline chart (`Bitrate & Network`, `Buffer Depth`, `Cumulative Stalls`), added Play/Prev/Next/Jump-to-Diff scrubber controls, per-segment LAVA explainer, and live "How LAVA Chooses Each Segment" visual flowchart in `web/` (`index.html`, `desk.css`, `replay.js`, `player.js`).
 - [x] **Task 5 — Benchmark Suite & Trade-Off Report**: Added `benchmark.py` and verified Baseline vs. LAVA (`live`, `balanced`, `saver`, capped) across `news`, `football`, `animation` × `home.csv`, `mobile.csv`, `evening.csv` plus synthetic 80% cliff and high-jitter traces (`~0.03–0.05 ms/seg` decision latency).
 - [x] **Task 4 — Explainability & Telemetry Contract (for UI Teammate)**: Implemented `explain_step()` in `policy.py` (8 `reason_code`s, `plain_english`, `factors`, `score_breakdown`, `counterfactual`) and wired `mode`, `data_cap_mb`, and `explanations` into `desk.py` `/replay`. Verified with 17/17 unit tests and live `/replay` HTTP 200/400 checks.

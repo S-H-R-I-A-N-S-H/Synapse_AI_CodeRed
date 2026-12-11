@@ -1,133 +1,129 @@
-# Smart Streaming Simulator (`Synapse_Kit4`)
+# Smart Streaming Simulator (`Synapse_AI_CodeRed`)
 
-An interactive OTT playback analytics dashboard and Python simulation engine that demonstrates how changing network bandwidth impacts video playback quality, buffering interruptions, data usage, startup time, and adaptive bitrate (ABR) decisions.
+This repository contains two complementary implementations of the Smart Streaming Simulator (PS-04) for studying how changing network bandwidth impacts video playback quality, buffering interruptions, data usage, startup time, and adaptive bitrate (ABR) decisions:
+
+1. **Python LAVA Simulation Engine & Web OTT Analytics Dashboard** (`sim.py`, `policy.py`, `desk.py`, `web/`, `benchmark.py`)
+2. **Client-Side Chrome Manifest V3 Extension & Pure ES-Module Simulator** (`extension/`, `tests/*.test.js`)
 
 ---
 
-## Features
+## Part 1: Python LAVA Simulation Engine & Web OTT Analytics Dashboard
 
-- **Side-by-Side Policy Comparison**: Runs a fixed **Baseline** policy and an adaptive **Candidate** policy against identical video segment profiles (`data/clips.json`) and network bandwidth traces (`data/traces/*.csv`).
+### Features
+
+- **Side-by-Side Policy Comparison**: Runs a fixed **Baseline** policy and an adaptive **Candidate (LAVA)** policy against identical video segment profiles (`data/clips.json`) and network bandwidth traces (`data/traces/*.csv`).
 - **Interactive Video Playback Demonstration**: Plays bundled high- and low-quality video samples (or user-uploaded custom video pairs) under a simulated bandwidth drop so anyone can see why lower quality avoids stalls.
-- **OTT Analytics Dashboard**:
+- **OTT Analytics Dashboard (`web/`)**:
+  - **LAVA Viewer Modes & Data-Budget Pacing**: Configure `live`, `balanced`, or `saver` modes, optional `data_cap_mb`, and 1-click demo presets.
   - **Performance Summary Cards**: Network speed, Baseline buffering, Candidate buffering, estimated picture quality, data used, and startup time.
-  - **Cumulative Buffering Line Graph**: Red solid Baseline line vs cyan dashed Candidate line over the playback timeline, with hover tooltips, click-to-inspect, horizontal Y-axis labeling, and clear visual distinction even when curves are identical.
-  - **Playback Timeline Inspector**: Interactive slider showing exact network speed, selected bitrates, buffer levels, and cumulative stalls at any timestamp.
-  - **Automatic Performance Analysis & Comparison Table**: Honest, plain-English summary of buffering, data usage, quality, startup time, and trade-offs.
+  - **Multi-View Timeline Chart**: Switch between **Bitrate & Network**, **Buffer Depth**, and **Cumulative Stalls** with hover tooltips and click-to-inspect.
+  - **Playback Timeline Inspector & LAVA Explainer**: Scrubber controls (`Play`, `Prev`, `Next`, `Jump-to-Diff`), per-segment counterfactual explanations, and live *"How LAVA Chooses Each Segment"* flowchart.
+  - **Automatic Performance Analysis & Comparison Table**: Plain-English summary of buffering, data usage, quality, startup time, and trade-offs.
 - **Custom Network Trace Recording**: Includes `record_trace.py` to sample HTTP download throughput into a CSV trace and load it via `--trace`.
+- **Benchmark Suite**: `benchmark.py` runs reproducible Baseline vs. LAVA trade-off benchmarks across all clips and traces.
 
----
+### Execution Commands (Python / Web)
 
-## Technology Stack
+Ensure **Python 3.10+** is installed (standard library only; no external `pip` packages required).
 
-- **Backend & Simulation**: Python 3.10+ (standard library HTTP server `ThreadingHTTPServer`, `dataclasses`, `csv`, `json`, `bisect`).
-- **Frontend**: Vanilla HTML5, CSS3 (dark-navy OTT analytics theme, responsive desktop/tablet/mobile grid), and JavaScript (Canvas 2D telemetry chart, Fetch API, `ResizeObserver`).
-- **Optional Media Tooling**: FFmpeg (optional, only for creating compressed copies of custom videos).
-
----
-
-## Installation
-
-No external Python or JavaScript packages are required.
-
-1. Ensure **Python 3.10 or newer** is installed:
-   ```sh
-   python --version
-   ```
-2. Clone or open the repository folder (`Synapse_Kit4`).
-
----
-
-## Execution Commands
-
-### Start the Web Dashboard
+#### Start the Web Dashboard
 
 ```sh
-python desk.py
+python3 desk.py
 ```
 
-Then open [http://127.0.0.1:8000/](http://127.0.0.1:8000/) in your browser.
-
-Optional flags:
+Then open [http://127.0.0.1:8000/](http://127.0.0.1:8000/) in your browser. Optional flags:
 
 ```sh
-python desk.py --port 8080
-python desk.py --trace path/to/custom_trace.csv
+python3 desk.py --port 8080
+python3 desk.py --trace path/to/custom_trace.csv
 ```
 
-### Run the CLI Simulation
+#### Run the CLI Simulation & Benchmark
 
 ```sh
-python sim.py
-python sim.py --clip all --trace data/traces/home.csv
-python sim.py --clip football --trace data/traces/mobile.csv --steps replay.csv
+python3 sim.py
+python3 sim.py --clip all --trace data/traces/home.csv
+python3 sim.py --clip football --trace data/traces/mobile.csv --steps replay.csv
+python3 benchmark.py
 ```
 
-### Record a Real Network Trace (Optional)
-
-Serve a test file from another device on your local network and sample throughput into a CSV:
+#### Record a Real Network Trace (Optional)
 
 ```sh
-python record_trace.py http://DEVICE_IP:8000/sample.bin wifi.csv --seconds 20
-python desk.py --trace wifi.csv
+python3 record_trace.py http://DEVICE_IP:8000/sample.bin wifi.csv --seconds 20
+python3 desk.py --trace wifi.csv
 ```
 
----
+#### Optional FFmpeg Setup (for custom video pairs)
 
-## Optional FFmpeg Setup
+```sh
+ffmpeg -i original.mp4 -vf scale=-2:180 -c:v libx264 -crf 28 -an lower.mp4
+```
 
-FFmpeg is **not required** to run the simulator or bundled media. If you want to test your own video in the **Upload your own video pair** section and need a lower-quality copy:
+### How the Two Python Policies Are Compared
 
-1. Install FFmpeg and verify `ffmpeg -version`.
-2. Generate a compressed lower-resolution copy:
-   ```sh
-   ffmpeg -i original.mp4 -vf scale=-2:180 -c:v libx264 -crf 28 -an lower.mp4
-   ```
-3. Upload `original.mp4` and `lower.mp4` in the browser dashboard.
-
----
-
-## How to Use the Dashboard
-
-1. **Interactive Playback Demo**: Click **High Quality** and **Low Quality** to watch how a 6-second buffer behaves when a slowdown occurs. Click **Stop** anytime, or expand **Upload your own video pair** to test your own clips.
-2. **Simulation Configuration**: Choose a **Video Profile** (`news`, `football`, `animation`) and a **Network Condition** (`mobile`, `home`, `evening`, or `custom`), then click **Run Replay**.
-3. **Performance Summary & Graph**: Inspect the 6 telemetry cards and the **Cumulative Buffering Time** graph (hover over the chart for exact values or click anywhere on the graph to jump the inspector).
-4. **Timeline Inspector**: Drag the **Playback Timeline Inspector** slider to compare network speed, chosen bitrates, buffer occupancy, and cumulative stalls at any timestamp.
-5. **Automatic Analysis & Detailed Table**: Read the plain-English breakdown of buffering, data usage, picture quality, startup time, and trade-offs alongside the metric table.
-
----
-
-## How the Two Policies Are Compared
-
-Both policies run in `sim.py` against the exact same 4-second video segments (`data/clips.json`), network trace (`trace.py`), initial playback target (`START_BUFFER = 8` s), and live buffer ceiling (`MAX_BUFFER = 12` s):
+Both policies run in `sim.py` against the same 4-second video segments (`data/clips.json`), network trace (`trace.py`), initial playback target (`START_BUFFER = 8` s), and live buffer ceiling (`MAX_BUFFER = 12` s):
 
 - **Baseline Policy (`baseline` in `policy.py`)**: Fixed throughput rule that sets the bitrate budget to 75% of the arithmetic mean of the last three segment download rates.
-- **Candidate Policy (`choose_level` in `policy.py`)**: Adaptive bitrate policy combining:
-  - Conservative pre-buffering for faster startup.
-  - Harmonic mean bandwidth estimation with fast reaction to sudden drops.
-  - Buffer-aware safety scaling (conservative when buffer is low, higher when buffer is healthy).
-  - Segment complexity & marginal quality-per-MB checks to avoid wasting data on low-motion scenes.
-  - Step-up hysteresis to prevent unnecessary quality oscillation.
-
-Metrics are computed consistently by `score.py`:
-- **Mean proxy quality**: Average precomputed segment quality (0–100 scale).
-- **Data used (MB)**: Total downloaded kilobits divided by 8000 (decimal MB).
-- **Quality per MB**: Mean proxy quality divided by total MB transferred.
-- **Rebuffer ratio**: Total stall seconds divided by (`clip_seconds + stall_seconds`).
-- **Startup time (s)**: Wall-clock time until the initial 8-second playback buffer target is filled.
+- **Candidate Policy (`choose_level` / `LAVAController` in `policy.py`)**: Multi-objective adaptive bitrate policy combining conservative pre-buffering, harmonic mean bandwidth estimation, buffer-aware safety scaling, segment complexity & marginal quality-per-MB utility, step-up hysteresis, and online Lagrangian dual data-cap pacing.
 
 ---
 
-## Team Responsibilities
+## Part 2: Chrome Manifest V3 Extension (`extension/`)
 
-- **Member 1 — Simulation Engine & Backend (`clips.py`, `trace.py`, `sim.py`, `desk.py`, `record_trace.py`)**
-  - Network trace parsing and boundary-accurate throughput lookup (`rate_at`, `finish`).
-  - Segment download, buffer consumption, and stall simulation (`replay`).
-  - HTTP server, `/replay` JSON API, media range streaming, and CSV trace support.
-- **Member 2 — Adaptive Streaming Algorithm & Analysis (`policy.py`, `score.py`)**
-  - Fixed `baseline` reference and adaptive `choose_level` ABR algorithm.
-  - Harmonic bandwidth estimation, buffer-aware scaling, complexity efficiency, and hysteresis.
-  - Performance summary calculations and CSV step export (`summarize`, `compare`, `write_steps`).
-- **Member 3 — Frontend & Dashboard (`web/index.html`, `web/desk.css`, `web/replay.js`, `web/player.js`)**
-  - Dark-navy OTT Analytics Dashboard UI and responsive desktop/tablet/mobile layout.
-  - Interactive video playback demo and custom upload flow.
-  - Summary KPI cards, Canvas 2D cumulative buffering line graph with tooltips, timeline inspector, comparison table, and automatic performance analysis.
+A standalone, zero-dependency client-side Manifest V3 Chrome extension and pure ES-module simulator (`extension/engine/`).
+
+### Install
+
+#### Option A: Load Unpacked in Chrome
+1. Open `chrome://extensions/` in Chrome.
+2. Enable **Developer mode** (top-right).
+3. Click **Load unpacked** and select the `extension/` folder (or unzip `smart-streaming-sim-extension.zip` and select the extracted folder containing `manifest.json`).
+4. Click the **Smart Streaming Sim** toolbar icon to open `app/index.html` in a new tab.
+
+#### Option B: Run via Local Static Server
+```sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory extension
+```
+Open `http://127.0.0.1:8080/app/index.html`. Bundled clips and traces load via relative `fetch()` URLs, and `chrome.storage.local` persistence is gracefully skipped outside Chrome.
+
+### Extension Features & Usage
+
+1. **Controls:** Choose a **Clip** (`news`, `football`, `animation`), **Network trace** (`mobile`, `home`, `evening`, or an uploaded CSV), **Policy A** / **Policy B** (`baseline`, `adaptive`), and **Device profile** (`phone`, `laptop`, `tv`), then click **Run**.
+2. **Custom Trace Upload:** Upload any `time_s,kbps` CSV starting at `time_s = 0` with strictly increasing timestamps and non-negative `kbps` (supports temporary `0 kbps` outages with recovery).
+3. **VMAF Quality CSV Import:** Import a `clip,level,vmaf` CSV (optional `segment` column, `level` as `0–4` or bitrate `300–6000`, `vmaf` in `0–100`). Results are labeled **`imported VMAF`** only when every segment × all 5 levels needed for that clip is present; otherwise results fall back to **`proxy`**.
+4. **Summary & Preview:** View 6 summary cards (**Data used**, **Mean quality**, **Startup delay**, **Stall count**, **Total stall time**, **Quality switches**, plus `B − A` difference) and side-by-side procedural quality/stall previews (*Illustration, not real video*).
+5. **Playback Timeline, Compare View & CSV Export:** Scrub or play at `1x`/`4x`/`16x` across aligned Bandwidth, Buffer, and Bitrate tracks, inspect all `policy × clip × trace` runs in Compare View, and export via **Export Compare CSV**.
+
+### Extension Assumptions & Limitations
+
+- **Segment duration & sequential fetch:** Fixed `4 s` segments downloaded sequentially with zero HTTP/RTT handshake overhead and piecewise-constant trace rates.
+- **Device caps:** `Phone (<= 1500 kbps)`, `Laptop (<= 3000 kbps)`, and `TV (<= 6000 kbps)` are modeling assumptions, not measured hardware limits.
+- **No real media decoding or transport-layer modeling:** The extension preview canvas is an algorithmic illustration (`Illustration, not real video`), not decoded MP4/H.264 frames, and does not simulate TCP slow start, packet loss, or parallel chunk requests. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for details.
+
+---
+
+## Tests
+
+### Python Tests (LAVA Engine, Simulator & Trace)
+
+```sh
+python3 -m unittest discover -s tests
+python3 sim.py --clip all --trace data/traces/mobile.csv
+```
+
+- [tests/test_sim_and_trace.py](tests/test_sim_and_trace.py) — Simulator buffer drain, startup timing, and `bisect_right` trace lookup tests.
+- [tests/test_policy.py](tests/test_policy.py) — LAVA core utility/penalties, `LAVAController` viewer modes, data-cap pacing, and `explain_step()` telemetry contract tests.
+
+### Node Tests (Chrome MV3 Extension, `node:test`, zero dependencies)
+
+```sh
+node --test
+```
+
+Suite coverage (`44` tests across 4 files):
+- [tests/parity.test.js](tests/parity.test.js) — Byte-for-byte data parity and physical invariants across all `24` (`3 clips × 8 traces`) fixture combinations.
+- [tests/regression.test.js](tests/regression.test.js) — Exact boundary lookups, `0 kbps` outage pause/recovery, `0 kbps` end-of-trace errors, `1×` buffer drain, startup threshold, `roundHalfToEven`, `10,000`-row traces, and invalid CSV inputs.
+- [tests/features.test.js](tests/features.test.js) — `adaptive` policy (`ADAPTIVE_CONFIG` rules), device profile caps, VMAF CSV import completeness (`"imported VMAF"` vs `"proxy"`), and Compare matrix + CSV export.
+- [tests/extension.test.js](tests/extension.test.js) — `manifest.json` MV3 checks, PNG icon dimensions (`16/48/128`), `background.js`, MV3 CSP compliance (no inline scripts/handlers/CDNs/`innerHTML`), ES module imports, relative fetch paths, and `extension/engine/` purity.
