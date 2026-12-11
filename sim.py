@@ -50,15 +50,14 @@ def replay(clip, trace, policy):
         recent.append(size / elapsed)
         stall = 0.0
         if playing:
-            spent = elapsed + elapsed
+            spent = elapsed
             stall = max(0.0, spent - buffer)
             buffer = max(0.0, buffer - spent)
         buffer += SECONDS
-        if not steps:
-            startup = arrival
         if not playing and buffer >= target:
             playing = True
             playback_start = arrival
+            startup = arrival
         steps.append(Step(index, level, segment.quality[level], size,
                           now, arrival, buffer, stall))
         now = arrival

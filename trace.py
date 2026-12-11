@@ -10,7 +10,7 @@ class Trace:
     rates: tuple[float, ...]
 
     def rate_at(self, time):
-        return self.rates[max(0, bisect_left(self.times, time) - 1)]
+        return self.rates[max(0, bisect_right(self.times, time) - 1)]
 
     def finish(self, start, kilobits):
         now = start

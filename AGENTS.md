@@ -80,15 +80,15 @@ When improving or adding viewer-facing controls or charts in `web/`:
 > **Agents:** Update this board when starting a task and immediately after finishing a task.
 
 ### In Progress
-- [ ] **Task 2 — Multi-Objective Smart ABR Core (`policy.py`)** `[algo/agent]`: Spec and implement the core multi-objective scoring engine (bandwidth estimator, buffer safety guard, marginal quality/complexity utility, smoothness penalty) with `choose_level(state)` defaulting to `balanced`.
+- [ ] **Task 3 — Viewer Modes & Data-Budget Pacing** `[algo/agent]`: Spec and implement configurable modes (`live`, `balanced`, `saver`) and optional `data_cap_mb` pacing via an optional config/wrapper for `desk.py` while keeping `choose_level(state)` unchanged for `sim.py`.
 
 ### Next Tasks
-- [ ] **Task 3 — Viewer Modes & Data-Budget Pacing**: Spec and implement configurable modes (`live`, `balanced`, `saver`) and optional `data_cap_mb` pacing via an optional config/wrapper for `desk.py` while keeping `choose_level(state)` unchanged for `sim.py`.
 - [ ] **Task 4 — Explainability & Telemetry Contract (for UI Teammate)**: Spec and expose structured per-segment JSON (`reason_code`, `plain_english`, `factors`, `score_breakdown`) in `/replay` API.
 - [ ] **Task 5 — Benchmark Suite & Trade-Off Report**: Run and verify comparisons across `news`, `football`, `animation` and `mobile.csv`, `home.csv`, `evening.csv`, plus edge-case traces.
 - [ ] **UI Track (Teammate)**: Enhance Replay Desk (`web/`) with non-technical explanations, flowcharts, illustrations, and interactive viewer controls consuming the telemetry API.
 
 ### Completed
+- [x] **Task 2 — Multi-Objective Smart ABR Core (`policy.py`)**: Implemented LAVA core engine (`ModeParams`, `estimate_safe_bandwidth`, `concave_utility`, `buffer_penalty`, `smoothness_penalty`, `decide_level`, `choose_level`). Verified with 11/11 unit tests (`tests/test_policy.py`, `tests/test_sim_and_trace.py`) and `sim.py` across `home.csv`, `mobile.csv`, and `evening.csv`.
 - [x] **Task 1 — Simulator Bug Fixes & Regression Tests**: Fixed 1× buffer drain (`sim.py`), target-buffer `startup` timing (`sim.py`), and `bisect_right` edge-rate lookup (`trace.py`). Verified with 5 unit tests in `tests/test_sim_and_trace.py` and `sim.py` across `home.csv`, `mobile.csv`, and `evening.csv`.
 - [x] **Confirm architecture decisions**: Approved fixing all 3 starter bugs with tests first; `choose_level(state)` defaults to Balanced Multi-Objective; `mode`/`data_cap_mb` passed via optional config/wrapper for `desk.py`; `/replay` API will expose structured per-segment JSON (`reason_code`, `plain_english`, `factors`, `score_breakdown`).
 - [x] **Interview & align on project direction**: Confirmed Multi-Objective Smart ABR (live continuity + content/complexity awareness + data-budget pacing + explainable telemetry) and team split (algorithm/telemetry vs. UI). Updated `AGENTS.md` and `SOURCE.md`.
