@@ -1,12 +1,14 @@
 import argparse
 import csv
 import json
+import math
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from sim import DATA, LEVELS, baseline, choose_level, read_clips, read_trace, replay
+from policy import MODES, explain_step, get_mode_params, make_policy
+from sim import DATA, LEVELS, baseline, read_clips, read_trace, replay
 from score import summarize
 
 UI = Path(__file__).resolve().parent / "web"
@@ -19,10 +21,17 @@ ASSETS = {
 TRACES = {name: DATA / "traces" / f"{name}.csv" for name in ("mobile", "home", "evening")}
 
 
-def play_data(clip, trace, policy):
+def play_data(clip, trace, policy, explanations=None):
     play = replay(clip, trace, policy)
-    return {"summary": asdict(summarize(play)), "steps": [asdict(step) for step in play.steps],
-            "playback_start": play.playback_start, "ended_at": play.ended_at}
+    payload = {
+        "summary": asdict(summarize(play)),
+        "steps": [asdict(step) for step in play.steps],
+        "playback_start": play.playback_start,
+        "ended_at": play.ended_at,
+    }
+    if explanations is not None:
+        payload["explanations"] = explanations(policy)
+    return payload
 
 
 class Desk(BaseHTTPRequestHandler):
@@ -90,21 +99,48 @@ class Desk(BaseHTTPRequestHandler):
         try:
             clips = read_clips(DATA / "clips.json")
             if "clip" not in query:
-                self.send_json({"clips": list(clips), "traces": list(self.server.traces)})
+                self.send_json({
+                    "clips": list(clips),
+                    "traces": list(self.server.traces),
+                    "modes": list(MODES),
+                })
                 return
             clip = clips.get(query["clip"][0])
             path = self.server.traces.get(query.get("trace", ["mobile"])[0])
             if clip is None or path is None:
                 self.send_json({"error": "Choose a clip and a network trace from the menu."}, 400)
                 return
+            mode = query.get("mode", ["balanced"])[0]
+            get_mode_params(mode)
+            raw_cap = query.get("data_cap_mb", [""])[0].strip()
+            data_cap_mb = None
+            if raw_cap:
+                try:
+                    data_cap_mb = float(raw_cap)
+                except ValueError as error:
+                    raise ValueError("data_cap_mb must be a positive number.") from error
+                if not math.isfinite(data_cap_mb) or data_cap_mb <= 0:
+                    raise ValueError("data_cap_mb must be a positive finite number.")
             trace = read_trace(path)
             if not clip.segments or trace is None:
                 self.send_json({"error": "This replay has no segments or network samples."}, 400)
                 return
+            controller = make_policy(
+                mode=mode,
+                data_cap_mb=data_cap_mb,
+                total_segments=len(clip.segments),
+            )
             self.send_json({
-                "levels": LEVELS, "network": list(zip(trace.times, trace.rates)),
+                "levels": LEVELS,
+                "network": list(zip(trace.times, trace.rates)),
+                "config": {"mode": mode, "data_cap_mb": data_cap_mb},
                 "baseline": play_data(clip, trace, baseline),
-                "candidate": play_data(clip, trace, choose_level),
+                "candidate": play_data(
+                    clip,
+                    trace,
+                    controller,
+                    explanations=lambda ctrl: [explain_step(rec, mode=mode) for rec in ctrl.history],
+                ),
             })
         except (OSError, ValueError, csv.Error) as error:
             self.send_json({"error": str(error)}, 400)
