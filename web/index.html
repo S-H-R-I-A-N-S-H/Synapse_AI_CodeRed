@@ -36,7 +36,7 @@
       <div class="brand-copy">
         <span class="eyebrow">PLAYBACK ENGINEERING</span>
         <h1>Smart Streaming Simulator</h1>
-        <p class="subtitle">Compare fixed-rule and adaptive bitrate streaming across real network traces, buffering behavior, and picture quality trade-offs.</p>
+        <p class="subtitle">Compare the throughput-only Baseline against <strong>LAVA Smart ABR</strong> across real network traces, buffer safety, data caps, and per-segment decision explanations.</p>
       </div>
     </div>
     <div class="status-pill" id="analytics-badge" aria-live="polite">
@@ -91,7 +91,13 @@
         <span class="section-kicker">Simulation Setup</span>
         <h2 id="config-title" class="lab-title">Compare Playback Policies</h2>
       </div>
-      <p class="section-desc">Run Baseline and Candidate policies side-by-side on identical video segments and network bandwidth traces.</p>
+      <p class="section-desc">Run Baseline and LAVA Smart ABR side-by-side on identical video segments and network traces.</p>
+    </div>
+    <div class="preset-bar" role="group" aria-label="Quick demo scenarios">
+      <span class="preset-label">Demo Presets:</span>
+      <button type="button" class="btn btn-ghost btn-sm preset-btn" data-clip="football" data-trace="mobile" data-mode="live" data-cap="">Live Match (Mobile)</button>
+      <button type="button" class="btn btn-ghost btn-sm preset-btn" data-clip="football" data-trace="evening" data-mode="balanced" data-cap="80">80 MB Data Cap</button>
+      <button type="button" class="btn btn-ghost btn-sm preset-btn" data-clip="news" data-trace="home" data-mode="saver" data-cap="">Data Saver (News)</button>
     </div>
     <form id="controls" class="config-form">
       <label class="field">
@@ -101,6 +107,14 @@
       <label class="field">
         <span>Network Condition</span>
         <select id="trace" required></select>
+      </label>
+      <label class="field">
+        <span>LAVA Mode</span>
+        <select id="mode" required></select>
+      </label>
+      <label class="field">
+        <span>Data Cap (MB, optional)</span>
+        <input id="data-cap" type="number" min="1" step="1" placeholder="Unlimited">
       </label>
       <div class="form-action">
         <button type="submit" id="run-replay-btn" class="btn btn-primary">
@@ -165,27 +179,42 @@
     <section class="panel glass timeline reveal-section" id="sec-analytics" aria-labelledby="timeline-title">
       <div class="chart-head">
         <div>
-          <span class="section-kicker">Buffering Telemetry</span>
-          <h2 id="timeline-title">Cumulative Buffering Time</h2>
+          <span class="section-kicker">Timeline Telemetry</span>
+          <h2 id="timeline-title">Bitrate &amp; Network Timeline</h2>
         </div>
         <div class="chart-meta">
+          <div class="chart-tabs" role="group" aria-label="Chart view selector">
+            <button type="button" class="btn btn-ghost btn-sm chart-tab is-active" data-view="bitrate" aria-pressed="true">Bitrate &amp; Network</button>
+            <button type="button" class="btn btn-ghost btn-sm chart-tab" data-view="buffer" aria-pressed="false">Buffer Depth</button>
+            <button type="button" class="btn btn-ghost btn-sm chart-tab" data-view="stalls" aria-pressed="false">Cumulative Stalls</button>
+          </div>
           <span id="identical-badge" class="identical-badge" hidden>Identical curves — dashed cyan overlays solid red</span>
           <p class="legend" aria-label="Graph legend">
             <span class="legend-item baseline"><span class="swatch swatch-baseline" aria-hidden="true"></span>Baseline</span>
-            <span class="legend-item candidate"><span class="swatch swatch-candidate" aria-hidden="true"></span>Candidate</span>
+            <span class="legend-item candidate"><span class="swatch swatch-candidate" aria-hidden="true"></span>LAVA (Candidate)</span>
+            <span class="legend-item network" id="legend-network"><span class="swatch swatch-network" aria-hidden="true"></span>Network</span>
           </p>
         </div>
       </div>
       <div class="canvas-wrap">
-        <canvas id="chart" role="img" aria-label="Line graph comparing cumulative buffering time in seconds over the video playback timeline for Baseline (red solid) and Candidate (cyan dashed) policies."></canvas>
+        <canvas id="chart" role="img" aria-label="Interactive timeline chart comparing Baseline (red solid) and LAVA Candidate (cyan dashed) over playback time."></canvas>
         <div id="chart-tooltip" class="chart-tooltip glass" hidden role="status"></div>
       </div>
       <div class="inspector" id="sec-inspector">
-        <label class="scrubber" for="time">
-          <span class="scrubber-label">Playback Timeline Inspector</span>
-          <input id="time" type="range" min="0" max="1" step="0.1" value="0">
-        </label>
+        <div class="scrubber-controls">
+          <label class="scrubber" for="time">
+            <span class="scrubber-label">Playback Timeline Inspector</span>
+            <input id="time" type="range" min="0" max="1" step="0.1" value="0">
+          </label>
+          <div class="scrubber-actions" role="group" aria-label="Timeline navigation controls">
+            <button type="button" id="scrub-play" class="btn btn-secondary btn-sm">Play</button>
+            <button type="button" id="scrub-prev" class="btn btn-ghost btn-sm" aria-label="Previous segment">&larr; Prev</button>
+            <button type="button" id="scrub-next" class="btn btn-ghost btn-sm" aria-label="Next segment">Next &rarr;</button>
+            <button type="button" id="scrub-diff" class="btn btn-ghost btn-sm">Jump to Key Difference</button>
+          </div>
+        </div>
         <div id="inspector-cards" class="inspector-grid"></div>
+        <div id="lava-explainer" class="lava-explainer" aria-live="polite"></div>
         <output id="readout" for="time" class="readout-line"></output>
       </div>
     </section>

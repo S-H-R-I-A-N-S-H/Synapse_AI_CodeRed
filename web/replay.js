@@ -11,7 +11,7 @@ const MAX_BUFFER_SCALE = 12;
 
 const POLICIES = [
     { key: "baseline", label: "Baseline", color: "#ef4444", dashed: false },
-    { key: "candidate", label: "Candidate", color: "#22d3ee", dashed: true },
+    { key: "candidate", label: "LAVA (Candidate)", color: "#22d3ee", dashed: true },
 ];
 
 const METRIC_ROWS = [
@@ -54,7 +54,13 @@ const METRIC_ROWS = [
 
 let replay = null;
 let duration = 0;
-let seriesMap = { baseline: [], candidate: [] };
+let chartView = "bitrate";
+let scrubTimer = null;
+let seriesMap = {
+    stalls: { baseline: [], candidate: [] },
+    bitrate: { baseline: [], candidate: [], network: [] },
+    buffer: { baseline: [], candidate: [] },
+};
 let plotBounds = null;
 let hoverTime = null;
 let drawProgress = 1;
@@ -186,6 +192,48 @@ function cumulativeAt(points, time) {
     return points[points.length - 1][1];
 }
 
+function buildBitrateSeries(steps, totalDuration) {
+    if (!steps.length || !replay?.levels) return [[0, 0]];
+    const points = [];
+    for (const step of steps) {
+        const kbps = replay.levels[step.level] || 0;
+        points.push([step.started_at, kbps]);
+        points.push([step.finished_at, kbps]);
+    }
+    const lastKbps = replay.levels[steps[steps.length - 1].level] || 0;
+    if (totalDuration > points[points.length - 1][0]) {
+        points.push([totalDuration, lastKbps]);
+    }
+    return points;
+}
+
+function buildBufferSeries(steps, totalDuration) {
+    if (!steps.length) return [[0, 0]];
+    const points = [[0, 0]];
+    for (const step of steps) {
+        points.push([step.finished_at, step.buffer_s || 0]);
+    }
+    if (totalDuration > points[points.length - 1][0]) {
+        points.push([totalDuration, 0]);
+    }
+    return points;
+}
+
+function buildNetworkSeries(network, totalDuration) {
+    if (!network || !network.length) return [[0, 0]];
+    const points = [];
+    for (let i = 0; i < network.length; i++) {
+        const [t, rate] = network[i];
+        if (i > 0) points.push([t, network[i - 1][1]]);
+        points.push([t, rate]);
+    }
+    const lastRate = network[network.length - 1][1];
+    if (totalDuration > points[points.length - 1][0]) {
+        points.push([totalDuration, lastRate]);
+    }
+    return points;
+}
+
 function seriesAreIdentical(a, b) {
     if (a.length !== b.length) return false;
     return a.every(([ta, ya], idx) => Math.abs(ta - b[idx][0]) < 1e-4 && Math.abs(ya - b[idx][1]) < 1e-4);
@@ -248,6 +296,9 @@ function niceTicks(maxVal, targetCount = 5) {
 }
 
 function formatTick(val, step) {
+    if (chartView === "bitrate") {
+        return val >= 1000 ? (val / 1000).toFixed(val % 1000 === 0 ? 0 : 1) + "M" : val.toFixed(0);
+    }
     if (step >= 1 && Number.isInteger(val)) return val.toFixed(0) + "s";
     if (step >= 0.5) return val.toFixed(1) + "s";
     return val.toFixed(2) + "s";
@@ -700,6 +751,16 @@ function renderAnalysis(data) {
         tradeoffPhrase = "No major smoothness-vs-quality penalty occurred on this trace.";
     }
 
+    const explanations = data.candidate.explanations || [];
+    const reasonCounts = {};
+    for (const exp of explanations) {
+        reasonCounts[exp.reason_code] = (reasonCounts[exp.reason_code] || 0) + 1;
+    }
+    const reasonChips = Object.entries(reasonCounts)
+        .sort((a, b) => b[1] - a[1])
+        .map(([code, count]) => `<span class="reason-chip">${escapeHtml(code)}: ${count}</span>`)
+        .join("");
+
     container.innerHTML = `
         <div class="insight-banner">
             <span class="insight-banner-tag ${bannerTagClass}">${escapeHtml(bannerTag)}</span>
@@ -709,6 +770,7 @@ function renderAnalysis(data) {
         <div class="overall-insight">
             <div class="overall-title">Overall Insight</div>
             <p class="overall-text"><strong>${escapeHtml(bufPhrase)}</strong>, while ${escapeHtml(dataPhrase)} and ${escapeHtml(qualPhrase)}. ${escapeHtml(tradeoffPhrase)}</p>
+            ${reasonChips ? `<div class="reason-summary" aria-label="LAVA decision driver counts">${reasonChips}</div>` : ""}
         </div>
     `;
 }
@@ -787,11 +849,53 @@ function updateSliderFill() {
     slider.style.background = `linear-gradient(90deg, #22d3ee 0%, #22d3ee ${pct}%, rgba(148, 163, 184, 0.2) ${pct}%)`;
 }
 
+function activeStepIndexAt(steps, cursor) {
+    if (!steps || !steps.length) return 0;
+    const idx = steps.findIndex(step => step.finished_at > cursor && step.started_at <= cursor);
+    if (idx >= 0) return idx;
+    const upIdx = steps.findIndex(step => step.finished_at > cursor);
+    if (upIdx >= 0) return upIdx;
+    return steps.length - 1;
+}
+
+function renderLavaExplainer(cursor) {
+    const box = byId("lava-explainer");
+    if (!box || !replay?.candidate?.explanations?.length) return;
+    const idx = activeStepIndexAt(replay.candidate.steps, cursor);
+    const exp = replay.candidate.explanations[idx];
+    if (!exp) return;
+
+    const cf = exp.counterfactual;
+    const cfHtml = cf
+        ? `<strong>Why ${exp.selected_bitrate_kbps} over ${cf.vs_bitrate_kbps} kbps?</strong>
+           <span>Margin: +${cf.margin.toFixed(3)} · Quality Δ: ${cf.delta_raw_quality_pts >= 0 ? "+" : ""}${cf.delta_raw_quality_pts.toFixed(1)} pts · Data Δ: ${cf.delta_mb >= 0 ? "+" : ""}${cf.delta_mb.toFixed(2)} MB</span>
+           <span>Buffer adv: ${cf.advantage_from_buffer.toFixed(3)} · Data adv: ${cf.advantage_from_data.toFixed(3)} · Smoothness adv: ${cf.advantage_from_smoothness.toFixed(3)}</span>`
+        : `<strong>Top Quality Selected</strong><span>Network, buffer (${exp.factors.buffer_s}s), and budget support the highest tier (6000 kbps).</span>`;
+
+    box.innerHTML = `
+        <div class="lava-exp-head">
+            <span class="lava-reason-badge">${escapeHtml(exp.reason_code)}</span>
+            <span class="tele-sub">Segment #${idx + 1} · Mode: ${escapeHtml(exp.factors.mode)} · Safe BW: ${exp.factors.c_safe_kbps} kbps · Complexity: ${exp.factors.complexity}</span>
+        </div>
+        <p class="lava-plain">${escapeHtml(exp.plain_english)}</p>
+        <div class="lava-exp-grid">
+            <div class="lava-subcard">
+                <strong>Score Breakdown (${exp.selected_bitrate_kbps} kbps)</strong>
+                <span>Utility: +${exp.score_breakdown.utility.toFixed(3)} · Stall Penalty: -${exp.score_breakdown.stall_penalty.toFixed(3)}</span>
+                <span>Data Cost: -${exp.score_breakdown.data_cost.toFixed(3)} · Smoothness: -${exp.score_breakdown.smoothness_penalty.toFixed(3)} · <strong>Total: ${exp.score_breakdown.total.toFixed(3)}</strong></span>
+            </div>
+            <div class="lava-subcard">
+                ${cfHtml}
+            </div>
+        </div>
+    `;
+}
+
 function updateInspector(cursor) {
     if (!replay) return;
     const rate = networkRateAt(replay.network, cursor);
-    const baseCum = cumulativeAt(seriesMap.baseline, cursor);
-    const candCum = cumulativeAt(seriesMap.candidate, cursor);
+    const baseCum = cumulativeAt(seriesMap.stalls.baseline, cursor);
+    const candCum = cumulativeAt(seriesMap.stalls.candidate, cursor);
 
     const baseInfo = policySnapshotAt("baseline", cursor);
     const candInfo = policySnapshotAt("candidate", cursor);
@@ -817,20 +921,22 @@ function updateInspector(cursor) {
         </div>
         <div class="inspector-cell">
             <div class="cell-title baseline">Baseline</div>
-            <div class="cell-val">${baseCum.toFixed(2)} s buffered</div>
+            <div class="cell-val">${baseCum.toFixed(2)} s stalled</div>
             <div class="cell-meta">${baseSelection} · buf ${baseInfo.buffer.toFixed(1)} s${baseStallTxt}</div>
         </div>
         <div class="inspector-cell">
-            <div class="cell-title candidate">Candidate</div>
-            <div class="cell-val">${candCum.toFixed(2)} s buffered</div>
+            <div class="cell-title candidate">LAVA (Candidate)</div>
+            <div class="cell-val">${candCum.toFixed(2)} s stalled</div>
             <div class="cell-meta">${candSelection} · buf ${candInfo.buffer.toFixed(1)} s${candStallTxt}</div>
         </div>
     `;
 
+    renderLavaExplainer(cursor);
+
     byId("readout").textContent =
         `${cursor.toFixed(1)} s · ${rate.toFixed(0)} kbps network · ` +
         `baseline ${baseCum.toFixed(2)} s cum. stall (${baseSelection}, buf ${baseInfo.buffer.toFixed(1)} s) · ` +
-        `candidate ${candCum.toFixed(2)} s cum. stall (${candSelection}, buf ${candInfo.buffer.toFixed(1)} s)`;
+        `LAVA ${candCum.toFixed(2)} s cum. stall (${candSelection}, buf ${candInfo.buffer.toFixed(1)} s)`;
 }
 
 function draw() {
@@ -844,11 +950,15 @@ function draw() {
     canvas.height = height * ratio;
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
 
-    const basePts = seriesMap.baseline;
-    const candPts = seriesMap.candidate;
+    const activeMap = seriesMap[chartView] || seriesMap.stalls;
+    const basePts = activeMap.baseline;
+    const candPts = activeMap.candidate;
+    const netPts = chartView === "bitrate" ? activeMap.network : [];
     const maxY = Math.max(
-        basePts.length ? basePts[basePts.length - 1][1] : 0,
-        candPts.length ? candPts[candPts.length - 1][1] : 0
+        chartView === "bitrate" ? 6000 : (chartView === "buffer" ? 12 : 0),
+        ...basePts.map(([, y]) => y),
+        ...candPts.map(([, y]) => y),
+        ...netPts.map(([, y]) => y)
     );
     const { ceiling, step, ticks } = niceTicks(maxY, 5);
 
@@ -868,12 +978,16 @@ function draw() {
 
     context.clearRect(0, 0, width, height);
 
-    // Horizontal Y-axis title (never rotated vertically)
+    const yTitles = {
+        bitrate: "Selected Bitrate & Network Bandwidth (kbps)",
+        buffer: "Playback Buffer Occupancy (seconds)",
+        stalls: "Cumulative Stall Time (seconds)",
+    };
     context.fillStyle = "#cbd5e1";
     context.font = "600 12px Inter, 'Segoe UI', system-ui, sans-serif";
     context.textAlign = "left";
     context.textBaseline = "top";
-    context.fillText("Cumulative Buffering Time (seconds)", left, 8);
+    context.fillText(yTitles[chartView] || yTitles.stalls, left, 8);
 
     // Grid lines and Y ticks
     context.font = "11.5px ui-monospace, SFMono-Regular, Menlo, monospace";
@@ -951,8 +1065,11 @@ function draw() {
     const visibleBase = clipSeriesToTime(basePts, cutoffTime);
     const visibleCand = clipSeriesToTime(candPts, cutoffTime);
 
-    drawLine(visibleBase, "#ef4444", false, 3.5, "rgba(239, 68, 68, 0.35)");
-    drawLine(visibleCand, "#22d3ee", true, 2.5, "rgba(34, 211, 238, 0.4)");
+    if (chartView === "bitrate" && netPts.length) {
+        drawLine(clipSeriesToTime(netPts, cutoffTime), "rgba(148, 163, 184, 0.55)", false, 1.75, "transparent");
+    }
+    drawLine(visibleBase, "#ef4444", false, 3.2, "rgba(239, 68, 68, 0.35)");
+    drawLine(visibleCand, "#22d3ee", true, 2.6, "rgba(34, 211, 238, 0.4)");
 
     if (drawProgress < 1 && visibleBase.length && visibleCand.length) {
         const [bt, by] = visibleBase[visibleBase.length - 1];
@@ -1025,14 +1142,17 @@ function handlePointerMove(event) {
 
     const t = Math.max(0, Math.min(duration, ((px - left) / plotW) * duration));
     hoverTime = t;
-    const baseVal = cumulativeAt(seriesMap.baseline, t);
-    const candVal = cumulativeAt(seriesMap.candidate, t);
+    const activeMap = seriesMap[chartView] || seriesMap.stalls;
+    const baseVal = cumulativeAt(activeMap.baseline, t);
+    const candVal = cumulativeAt(activeMap.candidate, t);
     const rate = networkRateAt(replay.network, t);
+    const unit = chartView === "bitrate" ? "kbps" : "s";
+    const fmt = v => (chartView === "bitrate" ? v.toFixed(0) : v.toFixed(2));
 
     tooltip.innerHTML =
         `<div><strong>${t.toFixed(1)} s</strong> · ${rate.toFixed(0)} kbps</div>` +
-        `<div style="color:#fca5a5">Baseline:  ${baseVal.toFixed(2)} s</div>` +
-        `<div style="color:#67e8f9">Candidate: ${candVal.toFixed(2)} s</div>`;
+        `<div style="color:#fca5a5">Baseline: ${fmt(baseVal)} ${unit}</div>` +
+        `<div style="color:#67e8f9">LAVA: ${fmt(candVal)} ${unit}</div>`;
     tooltip.hidden = false;
 
     const tipW = tooltip.offsetWidth || 170;
@@ -1189,7 +1309,17 @@ async function run(userTriggered = false) {
     try {
         const clipName = byId("clip").value;
         const traceName = byId("trace").value;
-        const query = new URLSearchParams({ clip: clipName, trace: traceName });
+        const modeName = byId("mode")?.value || "balanced";
+        const capRaw = byId("data-cap")?.value?.trim() || "";
+        const params = { clip: clipName, trace: traceName, mode: modeName };
+        if (capRaw) {
+            const capNum = Number(capRaw);
+            if (!Number.isFinite(capNum) || capNum <= 0) {
+                throw new Error("Data Cap (MB) must be a positive number.");
+            }
+            params.data_cap_mb = String(capNum);
+        }
+        const query = new URLSearchParams(params);
         const data = await request("?" + query);
         if (!data.baseline?.steps?.length || !data.candidate?.steps?.length) {
             throw new Error("Replay returned no simulation steps.");
@@ -1201,10 +1331,22 @@ async function run(userTriggered = false) {
             Math.ceil(Math.max(data.baseline.ended_at || 0, data.candidate.ended_at || 0))
         );
         seriesMap = {
-            baseline: buildCumulativeSeries(data.baseline.steps, duration),
-            candidate: buildCumulativeSeries(data.candidate.steps, duration),
+            stalls: {
+                baseline: buildCumulativeSeries(data.baseline.steps, duration),
+                candidate: buildCumulativeSeries(data.candidate.steps, duration),
+            },
+            bitrate: {
+                baseline: buildBitrateSeries(data.baseline.steps, duration),
+                candidate: buildBitrateSeries(data.candidate.steps, duration),
+                network: buildNetworkSeries(data.network, duration),
+            },
+            buffer: {
+                baseline: buildBufferSeries(data.baseline.steps, duration),
+                candidate: buildBufferSeries(data.candidate.steps, duration),
+            },
         };
-        byId("identical-badge").hidden = !seriesAreIdentical(seriesMap.baseline, seriesMap.candidate);
+        const activeSeries = seriesMap[chartView] || seriesMap.stalls;
+        byId("identical-badge").hidden = !seriesAreIdentical(activeSeries.baseline, activeSeries.candidate);
 
         slider.max = duration;
         slider.value = 0;
@@ -1217,9 +1359,10 @@ async function run(userTriggered = false) {
         renderAnalysis(data);
         observeReveals();
 
+        const capLabel = capRaw ? `, ${capRaw} MB cap` : "";
         byId("status").textContent =
-            `${data.baseline.steps.length} segments simulated on "${clipName}" (${traceName} trace).`;
-        setBadge("ready", "Analytics Ready");
+            `${data.baseline.steps.length} segments simulated on "${clipName}" (${traceName} trace · LAVA ${modeName}${capLabel}).`;
+        setBadge("ready", `LAVA: ${modeName}${capLabel}`);
 
         const graphPanel = byId("sec-analytics");
         if (!graphPanel || graphPanel.classList.contains("is-visible") || isInViewport(graphPanel)) {
@@ -1265,9 +1408,12 @@ async function start() {
         for (const [id, values, initial] of [
             ["clip", options.clips || [], "football"],
             ["trace", options.traces || [], "mobile"],
+            ["mode", options.modes || ["live", "balanced", "saver"], "balanced"],
         ]) {
-            byId(id).replaceChildren(...values.map(value => new Option(value, value)));
-            if (values.includes(initial)) byId(id).value = initial;
+            const el = byId(id);
+            if (!el) continue;
+            el.replaceChildren(...values.map(value => new Option(value, value)));
+            if (values.includes(initial)) el.value = initial;
         }
         await run(false);
     } catch (error) {
@@ -1285,8 +1431,110 @@ async function start() {
     }
 }
 
+function stopAutoScrub() {
+    if (scrubTimer !== null) {
+        clearInterval(scrubTimer);
+        scrubTimer = null;
+    }
+    const playBtn = byId("scrub-play");
+    if (playBtn) playBtn.textContent = "Play";
+}
+
+function toggleAutoScrub() {
+    if (!replay) return;
+    if (scrubTimer !== null) {
+        stopAutoScrub();
+        return;
+    }
+    const playBtn = byId("scrub-play");
+    if (playBtn) playBtn.textContent = "Pause";
+    scrubTimer = setInterval(() => {
+        const next = Number(slider.value) + 1.0;
+        if (next >= duration) {
+            slider.value = duration;
+            draw();
+            stopAutoScrub();
+        } else {
+            slider.value = next.toFixed(1);
+            draw();
+        }
+    }, 180);
+}
+
+function stepSegment(delta) {
+    if (!replay?.candidate?.steps?.length) return;
+    stopAutoScrub();
+    const steps = replay.candidate.steps;
+    const idx = activeStepIndexAt(steps, Number(slider.value));
+    const target = Math.max(0, Math.min(steps.length - 1, idx + delta));
+    slider.value = steps[target].started_at.toFixed(1);
+    draw();
+}
+
+function jumpToKeyDifference() {
+    if (!replay?.baseline?.steps?.length || !replay?.candidate?.steps?.length) return;
+    stopAutoScrub();
+    const baseSteps = replay.baseline.steps;
+    const candSteps = replay.candidate.steps;
+    let bestIdx = 0;
+    let bestGap = -1;
+    for (let i = 0; i < Math.min(baseSteps.length, candSteps.length); i++) {
+        const levelGap = Math.abs(baseSteps[i].level - candSteps[i].level);
+        const stallGap = Math.abs(baseSteps[i].stall_s - candSteps[i].stall_s);
+        const score = levelGap * 10 + stallGap;
+        if (score > bestGap) {
+            bestGap = score;
+            bestIdx = i;
+        }
+    }
+    slider.value = candSteps[bestIdx].started_at.toFixed(1);
+    draw();
+}
+
+document.querySelectorAll(".chart-tab").forEach(tab => {
+    tab.addEventListener("click", () => {
+        chartView = tab.dataset.view || "bitrate";
+        document.querySelectorAll(".chart-tab").forEach(btn => {
+            const active = btn === tab;
+            btn.classList.toggle("is-active", active);
+            btn.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+        const titles = {
+            bitrate: "Bitrate & Network Timeline",
+            buffer: "Playback Buffer Depth",
+            stalls: "Cumulative Stall Time",
+        };
+        const titleEl = byId("timeline-title");
+        if (titleEl) titleEl.textContent = titles[chartView] || titles.bitrate;
+        const netLegend = byId("legend-network");
+        if (netLegend) netLegend.hidden = chartView !== "bitrate";
+        if (replay) {
+            const activeSeries = seriesMap[chartView] || seriesMap.stalls;
+            byId("identical-badge").hidden = !seriesAreIdentical(activeSeries.baseline, activeSeries.candidate);
+        }
+        draw();
+    });
+});
+
+document.querySelectorAll(".preset-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+        stopAutoScrub();
+        if (byId("clip") && btn.dataset.clip) byId("clip").value = btn.dataset.clip;
+        if (byId("trace") && btn.dataset.trace) byId("trace").value = btn.dataset.trace;
+        if (byId("mode") && btn.dataset.mode) byId("mode").value = btn.dataset.mode;
+        if (byId("data-cap")) byId("data-cap").value = btn.dataset.cap || "";
+        run(true);
+    });
+});
+
+byId("scrub-play")?.addEventListener("click", toggleAutoScrub);
+byId("scrub-prev")?.addEventListener("click", () => stepSegment(-1));
+byId("scrub-next")?.addEventListener("click", () => stepSegment(1));
+byId("scrub-diff")?.addEventListener("click", jumpToKeyDifference);
+
 controls.addEventListener("submit", event => {
     event.preventDefault();
+    stopAutoScrub();
     run(true);
 });
 slider.addEventListener("input", draw);

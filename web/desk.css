@@ -1686,3 +1686,139 @@ td.is-winner-base {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* LAVA Phase 1 UI Additions */
+input[type="number"] {
+  appearance: none;
+  background: rgba(8, 15, 32, 0.82);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  padding: 10px 12px;
+  min-width: 150px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+input[type="number"]:hover {
+  border-color: var(--border-strong);
+}
+
+.preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.preset-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+.chart-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chart-tab.is-active {
+  background: rgba(34, 211, 238, 0.16);
+  border-color: rgba(34, 211, 238, 0.45);
+  color: var(--cyan);
+}
+
+.swatch-network {
+  background: rgba(148, 163, 184, 0.65);
+}
+
+.scrubber-controls {
+  display: grid;
+  gap: 10px;
+}
+
+.scrubber-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lava-explainer {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(8, 15, 34, 0.78);
+  border: 1px solid rgba(34, 211, 238, 0.24);
+  display: grid;
+  gap: 10px;
+}
+
+.lava-exp-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lava-reason-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font: 700 0.72rem/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.06em;
+  background: rgba(34, 211, 238, 0.14);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  color: var(--cyan);
+}
+
+.lava-plain {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.lava-exp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.lava-subcard {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(15, 25, 48, 0.56);
+  border: 1px solid var(--border);
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  display: grid;
+  gap: 5px;
+}
+
+.lava-subcard strong {
+  color: var(--text);
+}
+
+.reason-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.reason-chip {
+  font: 600 0.75rem/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: rgba(15, 25, 48, 0.7);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
