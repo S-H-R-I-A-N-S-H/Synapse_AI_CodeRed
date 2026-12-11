@@ -3,161 +3,1072 @@ const controls = byId("controls");
 const canvas = byId("chart");
 const context = canvas.getContext("2d");
 const slider = byId("time");
-const policies = [["baseline", "#81bcf5"], ["candidate", "#b9e482"]];
-let replay;
-let duration;
+const tooltip = byId("chart-tooltip");
+const badge = byId("analytics-badge");
+const badgeText = byId("analytics-badge-text");
 
-const metrics = [
-    ["Estimated picture quality / 100", "quality", value => value.toFixed(2)],
-    ["Data used (MB)", "transferred_mb", value => value.toFixed(2)],
-    ["Estimated quality per MB", "quality_per_mb", value => value.toFixed(3)],
-    ["Time stalled (%)", "rebuffer_ratio", value => (value * 100).toFixed(2)],
-    ["Reported startup (s)", "startup_s", value => value.toFixed(2)],
+const MAX_BUFFER_SCALE = 12;
+
+const POLICIES = [
+    { key: "baseline", label: "Baseline", color: "#ef4444", dashed: false },
+    { key: "candidate", label: "Candidate", color: "#22d3ee", dashed: true },
 ];
+
+const METRIC_ROWS = [
+    {
+        label: "Estimated picture quality / 100",
+        direction: "Higher is better",
+        better: "higher",
+        field: "quality",
+        format: value => value.toFixed(2),
+    },
+    {
+        label: "Data used (MB)",
+        direction: "Lower saves bandwidth",
+        better: "lower",
+        field: "transferred_mb",
+        format: value => value.toFixed(2),
+    },
+    {
+        label: "Estimated quality per MB",
+        direction: "Higher is better",
+        better: "higher",
+        field: "quality_per_mb",
+        format: value => value.toFixed(3),
+    },
+    {
+        label: "Time stalled (%)",
+        direction: "Lower is better",
+        better: "lower",
+        field: "rebuffer_ratio",
+        format: value => (value * 100).toFixed(2) + "%",
+    },
+    {
+        label: "Reported startup (s)",
+        direction: "Lower is better",
+        better: "lower",
+        field: "startup_s",
+        format: value => value.toFixed(2) + " s",
+    },
+];
+
+let replay = null;
+let duration = 0;
+let seriesMap = { baseline: [], candidate: [] };
+let plotBounds = null;
+let hoverTime = null;
+let drawProgress = 1;
+let animFrameId = null;
+let kpiAnimFrameId = null;
+let prevKpiValues = [];
+
+function prefersReducedMotion() {
+    return typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function escapeHtml(text) {
+    const div = document.createElement("div");
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+function showToast(type, title, message = "") {
+    const stack = byId("toast-stack");
+    if (!stack || typeof document.createElement !== "function") return;
+    const toast = document.createElement("div");
+    toast.className = `toast is-${type}`;
+    toast.setAttribute("role", "status");
+
+    const dot = document.createElement("span");
+    dot.className = "toast-dot";
+    dot.setAttribute("aria-hidden", "true");
+
+    const body = document.createElement("div");
+    const titleEl = document.createElement("div");
+    titleEl.className = "toast-title";
+    titleEl.textContent = title;
+    body.append(titleEl);
+    if (message) {
+        const msgEl = document.createElement("div");
+        msgEl.className = "toast-msg";
+        msgEl.textContent = message;
+        body.append(msgEl);
+    }
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "toast-close";
+    closeBtn.setAttribute("aria-label", "Dismiss notification");
+    closeBtn.textContent = "×";
+
+    let dismissed = false;
+    const dismiss = () => {
+        if (dismissed) return;
+        dismissed = true;
+        if (prefersReducedMotion()) {
+            toast.remove?.();
+            return;
+        }
+        toast.classList.add("is-leaving");
+        setTimeout(() => toast.remove?.(), 220);
+    };
+
+    closeBtn.addEventListener("click", dismiss);
+    toast.append(dot, body, closeBtn);
+    stack.append(toast);
+    while (stack.children && stack.children.length > 4) {
+        stack.children[0].remove?.();
+    }
+    setTimeout(dismiss, 3800);
+}
+
+if (typeof window !== "undefined") {
+    window.showToast = showToast;
+}
+
+function setBadge(state, text) {
+    badge.classList.remove("is-running", "is-error");
+    if (state === "running") badge.classList.add("is-running");
+    if (state === "error") badge.classList.add("is-error");
+    badgeText.textContent = text;
+}
 
 async function request(query = "") {
     const response = await fetch("/replay" + query);
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error);
+    if (!response.ok) throw new Error(data.error || "Request failed");
     return data;
 }
 
-function draw() {
+function totalStall(steps) {
+    return steps.reduce((sum, step) => sum + (step.stall_s || 0), 0);
+}
+
+/**
+ * Build exact cumulative buffering points [[time, cumulative_stall_s], ...]
+ * directly from simulation step stall_s values without altering actual data.
+ */
+function buildCumulativeSeries(steps, totalDuration) {
+    const points = [[0, 0]];
+    let cumulative = 0;
+    for (const step of steps) {
+        const stall = step.stall_s || 0;
+        if (stall > 0) {
+            const stallStart = Math.max(step.started_at, step.finished_at - stall);
+            points.push([stallStart, cumulative]);
+            cumulative += stall;
+            points.push([step.finished_at, cumulative]);
+        }
+    }
+    if (totalDuration > points[points.length - 1][0]) {
+        points.push([totalDuration, cumulative]);
+    }
+    return points;
+}
+
+function cumulativeAt(points, time) {
+    if (!points.length) return 0;
+    if (time <= points[0][0]) return points[0][1];
+    for (let i = 1; i < points.length; i++) {
+        const [t1, y1] = points[i];
+        if (time <= t1) {
+            const [t0, y0] = points[i - 1];
+            if (t1 === t0) return y1;
+            const ratio = (time - t0) / (t1 - t0);
+            return y0 + ratio * (y1 - y0);
+        }
+    }
+    return points[points.length - 1][1];
+}
+
+function seriesAreIdentical(a, b) {
+    if (a.length !== b.length) return false;
+    return a.every(([ta, ya], idx) => Math.abs(ta - b[idx][0]) < 1e-4 && Math.abs(ya - b[idx][1]) < 1e-4);
+}
+
+function networkRateAt(network, time) {
+    if (!network || !network.length) return 0;
+    let rate = network[0][1];
+    for (const [t, r] of network) {
+        if (t <= time) rate = r;
+        else break;
+    }
+    return rate;
+}
+
+function policySnapshotAt(key, cursor) {
+    const policyData = replay[key];
+    const steps = policyData.steps;
+    const current = steps.find(step => step.finished_at > cursor && step.started_at <= cursor);
+    const upcoming = steps.find(step => step.finished_at > cursor);
+    const last = steps.findLast(step => step.finished_at <= cursor);
+    const active = current || upcoming || last;
+    const bitrate = (current || upcoming) ? replay.levels[active.level] : null;
+    const qualityScore = active ? active.quality : null;
+    const buffer = last ? last.buffer_s : 0;
+    const stallActive = Boolean(
+        current && current.stall_s > 0 && cursor >= (current.finished_at - current.stall_s)
+    );
+    const lastStall = last && last.stall_s > 0 ? last.stall_s : 0;
+    return {
+        bitrate,
+        qualityScore,
+        levelIndex: active ? active.level : null,
+        buffer,
+        stallActive,
+        lastStall,
+        playbackStart: policyData.playback_start || 0,
+        endedAt: policyData.ended_at || 0,
+    };
+}
+
+function niceTicks(maxVal, targetCount = 5) {
+    const safeMax = maxVal > 0 ? maxVal : 2;
+    const roughStep = safeMax / targetCount;
+    const magnitude = Math.pow(10, Math.floor(Math.log10(roughStep)));
+    const normalized = roughStep / magnitude;
+    let niceStep;
+    if (normalized <= 1) niceStep = 1;
+    else if (normalized <= 2) niceStep = 2;
+    else if (normalized <= 2.5) niceStep = 2.5;
+    else if (normalized <= 5) niceStep = 5;
+    else niceStep = 10;
+    const step = niceStep * magnitude;
+    const ceiling = Math.max(step, Math.ceil(safeMax / step) * step);
+    const ticks = [];
+    for (let v = 0; v <= ceiling + step * 0.001; v += step) {
+        ticks.push(Number(v.toFixed(4)));
+    }
+    return { ceiling, step, ticks };
+}
+
+function formatTick(val, step) {
+    if (step >= 1 && Number.isInteger(val)) return val.toFixed(0) + "s";
+    if (step >= 0.5) return val.toFixed(1) + "s";
+    return val.toFixed(2) + "s";
+}
+
+function clipSeriesToTime(points, cutoff) {
+    if (!points.length || cutoff >= duration) return points;
+    const clipped = [points[0]];
+    for (let i = 1; i < points.length; i++) {
+        const [t1, y1] = points[i];
+        if (t1 <= cutoff) {
+            clipped.push(points[i]);
+        } else {
+            const [t0, y0] = points[i - 1];
+            if (cutoff > t0 && t1 > t0) {
+                const ratio = (cutoff - t0) / (t1 - t0);
+                clipped.push([cutoff, y0 + ratio * (y1 - y0)]);
+            }
+            break;
+        }
+    }
+    return clipped;
+}
+
+function startGraphAnimation() {
+    if (animFrameId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(animFrameId);
+        animFrameId = null;
+    }
+    if (prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
+        drawProgress = 1;
+        draw();
+        return;
+    }
+    drawProgress = 0;
+    const animDuration = 680;
+    const startTime = typeof performance !== "undefined" ? performance.now() : Date.now();
+
+    function frame(now) {
+        const elapsed = (now || Date.now()) - startTime;
+        const linear = Math.min(1, Math.max(0, elapsed / animDuration));
+        drawProgress = 1 - Math.pow(1 - linear, 3);
+        draw();
+        if (linear < 1) {
+            animFrameId = requestAnimationFrame(frame);
+        } else {
+            drawProgress = 1;
+            animFrameId = null;
+        }
+    }
+    animFrameId = requestAnimationFrame(frame);
+}
+
+function animateKpiNumbers(targets) {
+    if (kpiAnimFrameId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(kpiAnimFrameId);
+        kpiAnimFrameId = null;
+    }
+    const grid = byId("kpi-grid");
+    const valueEls = grid.querySelectorAll ? Array.from(grid.querySelectorAll(".kpi-value")) : [];
+    if (!valueEls.length || prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
+        prevKpiValues = targets.map(t => t.raw);
+        return;
+    }
+
+    const starts = targets.map((t, i) => (typeof prevKpiValues[i] === "number" ? prevKpiValues[i] : 0));
+    const countDuration = 520;
+    const startTime = typeof performance !== "undefined" ? performance.now() : Date.now();
+
+    function step(now) {
+        const elapsed = (now || Date.now()) - startTime;
+        const linear = Math.min(1, Math.max(0, elapsed / countDuration));
+        const eased = 1 - Math.pow(1 - linear, 3);
+
+        valueEls.forEach((el, idx) => {
+            const target = targets[idx];
+            if (linear >= 1) {
+                el.textContent = target.formatted;
+            } else {
+                const current = starts[idx] + (target.raw - starts[idx]) * eased;
+                el.textContent = `${current.toFixed(target.decimals)}${target.suffix}`;
+            }
+        });
+
+        if (linear < 1) {
+            kpiAnimFrameId = requestAnimationFrame(step);
+        } else {
+            prevKpiValues = targets.map(t => t.raw);
+            kpiAnimFrameId = null;
+        }
+    }
+    kpiAnimFrameId = requestAnimationFrame(step);
+}
+
+function renderSummaryCards(data) {
+    const rates = data.network.map(([, rate]) => rate);
+    const minRate = Math.min(...rates);
+    const maxRate = Math.max(...rates);
+    const avgRate = rates.reduce((a, b) => a + b, 0) / rates.length;
+
+    const baseSum = data.baseline.summary;
+    const candSum = data.candidate.summary;
+    const baseStall = totalStall(data.baseline.steps);
+    const candStall = totalStall(data.candidate.steps);
+    const stallDiff = baseStall - candStall;
+
+    let buffCompareText;
+    if (Math.abs(stallDiff) < 0.05) {
+        buffCompareText = "Matches Baseline buffering";
+    } else if (stallDiff > 0) {
+        buffCompareText = `${stallDiff.toFixed(2)} s less than Baseline`;
+    } else {
+        buffCompareText = `${Math.abs(stallDiff).toFixed(2)} s more than Baseline`;
+    }
+
+    const dataDiff = candSum.transferred_mb - baseSum.transferred_mb;
+    const dataSub = Math.abs(dataDiff) < 0.05
+        ? `Baseline ${baseSum.transferred_mb.toFixed(2)} MB · ${candSum.quality_per_mb.toFixed(3)} q/MB`
+        : `${dataDiff < 0 ? Math.abs(dataDiff).toFixed(2) + " MB saved" : "+" + dataDiff.toFixed(2) + " MB"} vs Baseline (${baseSum.transferred_mb.toFixed(2)} MB)`;
+
+    const startupDiff = candSum.startup_s - baseSum.startup_s;
+    const startupSub = Math.abs(startupDiff) < 0.05
+        ? `Baseline ${baseSum.startup_s.toFixed(2)} s (unchanged)`
+        : `Baseline ${baseSum.startup_s.toFixed(2)} s (${startupDiff < 0 ? Math.abs(startupDiff).toFixed(2) + " s faster" : "+" + startupDiff.toFixed(2) + " s slower"})`;
+
+    const cards = [
+        {
+            label: "Network Speed",
+            raw: avgRate,
+            decimals: 0,
+            suffix: " kbps",
+            formatted: `${avgRate.toFixed(0)} kbps`,
+            accent: "accent-blue",
+            sub: `${(avgRate / 1000).toFixed(2)} Mbps avg · range ${minRate.toFixed(0)}–${maxRate.toFixed(0)} kbps`,
+        },
+        {
+            label: "Baseline Buffering",
+            raw: baseStall,
+            decimals: 2,
+            suffix: " s",
+            formatted: `${baseStall.toFixed(2)} s`,
+            accent: "accent-red",
+            sub: `${(baseSum.rebuffer_ratio * 100).toFixed(2)}% of session stalled`,
+        },
+        {
+            label: "Candidate Buffering",
+            raw: candStall,
+            decimals: 2,
+            suffix: " s",
+            formatted: `${candStall.toFixed(2)} s`,
+            accent: "accent-cyan",
+            sub: `${(candSum.rebuffer_ratio * 100).toFixed(2)}% stalled · ${buffCompareText}`,
+        },
+        {
+            label: "Estimated Picture Quality",
+            raw: candSum.quality,
+            decimals: 1,
+            suffix: " / 100",
+            formatted: `${candSum.quality.toFixed(1)} / 100`,
+            accent: "",
+            sub: `Baseline ${baseSum.quality.toFixed(1)} / 100 (${(candSum.quality - baseSum.quality) >= 0 ? "+" : ""}${(candSum.quality - baseSum.quality).toFixed(2)})`,
+        },
+        {
+            label: "Data Used",
+            raw: candSum.transferred_mb,
+            decimals: 2,
+            suffix: " MB",
+            formatted: `${candSum.transferred_mb.toFixed(2)} MB`,
+            accent: "",
+            sub: dataSub,
+        },
+        {
+            label: "Startup Time",
+            raw: candSum.startup_s,
+            decimals: 2,
+            suffix: " s",
+            formatted: `${candSum.startup_s.toFixed(2)} s`,
+            accent: "accent-cyan",
+            sub: startupSub,
+        },
+    ];
+
+    byId("kpi-grid").innerHTML = cards.map(card => `
+        <article class="kpi-card">
+            <span class="kpi-label">${escapeHtml(card.label)}</span>
+            <strong class="kpi-value ${card.accent}">${escapeHtml(card.formatted)}</strong>
+            <span class="kpi-sub">${escapeHtml(card.sub)}</span>
+        </article>
+    `).join("");
+
+    animateKpiNumbers(cards);
+}
+
+function renderMetricsTable(data) {
+    const tableMetrics = [
+        ...METRIC_ROWS.map(row => ({
+            ...row,
+            baseVal: data.baseline.summary[row.field],
+            candVal: data.candidate.summary[row.field],
+        })),
+        {
+            label: "Cumulative buffering (s)",
+            direction: "Lower is better",
+            better: "lower",
+            baseVal: totalStall(data.baseline.steps),
+            candVal: totalStall(data.candidate.steps),
+            format: value => value.toFixed(2) + " s",
+        },
+    ];
+
+    const rows = tableMetrics.map(item => {
+        const row = document.createElement("tr");
+        const name = document.createElement("th");
+        name.scope = "row";
+        name.innerHTML = `${escapeHtml(item.label)}<span class="metric-dir">${escapeHtml(item.direction)}</span>`;
+        row.append(name);
+
+        const diff = item.candVal - item.baseVal;
+        const eps = 1e-4;
+        let winner = "tie";
+        if (Math.abs(diff) > eps) {
+            if (item.better === "higher") winner = diff > 0 ? "candidate" : "baseline";
+            else winner = diff < 0 ? "candidate" : "baseline";
+        }
+
+        const baseCell = row.insertCell();
+        baseCell.textContent = item.format(item.baseVal);
+        if (winner === "baseline") baseCell.classList.add("is-winner-base");
+
+        const candCell = row.insertCell();
+        candCell.textContent = item.format(item.candVal);
+        if (winner === "candidate") candCell.classList.add("is-winner");
+
+        const edgeCell = row.insertCell();
+        const pill = document.createElement("span");
+        pill.className = "edge-pill";
+
+        if (winner === "tie") {
+            pill.classList.add("is-tie");
+            pill.textContent = "Tied";
+        } else {
+            const isCand = winner === "candidate";
+            pill.classList.add(isCand ? "is-cand" : "is-base");
+            const prefix = isCand ? "Candidate " : "Baseline ";
+            if (item.baseVal > eps) {
+                const pct = Math.abs(diff / item.baseVal) * 100;
+                const sign = item.better === "higher" ? (isCand ? "+" : "-") : (isCand ? "-" : "+");
+                pill.textContent = `${prefix}${sign}${pct.toFixed(1)}%`;
+            } else {
+                pill.textContent = `${prefix}ahead`;
+            }
+        }
+        edgeCell.append(pill);
+        return row;
+    });
+
+    byId("metrics").replaceChildren(...rows);
+}
+
+function renderAnalysis(data) {
+    const baseSum = data.baseline.summary;
+    const candSum = data.candidate.summary;
+    const baseStall = totalStall(data.baseline.steps);
+    const candStall = totalStall(data.candidate.steps);
+
+    const stallDelta = baseStall - candStall;
+    const dataDelta = baseSum.transferred_mb - candSum.transferred_mb;
+    const qualDelta = candSum.quality - baseSum.quality;
+    const startDelta = baseSum.startup_s - candSum.startup_s;
+
+    let bufferingLine;
+    if (Math.abs(stallDelta) < 0.05) {
+        if (baseStall === 0) {
+            bufferingLine = `<strong>Buffering:</strong> Both policies achieved <strong>0.00 s</strong> of buffering — the network stayed fast enough for uninterrupted playback under both strategies.`;
+        } else {
+            bufferingLine = `<strong>Buffering:</strong> Both policies experienced nearly identical buffering (<strong>${baseStall.toFixed(2)} s</strong> Baseline vs <strong>${candStall.toFixed(2)} s</strong> Candidate).`;
+        }
+    } else if (stallDelta > 0) {
+        const pct = baseStall > 0 ? ` (${((stallDelta / baseStall) * 100).toFixed(0)}% less)` : "";
+        bufferingLine = `<strong>Buffering:</strong> Candidate experienced less buffering (<strong>${candStall.toFixed(2)} s</strong> vs <strong>${baseStall.toFixed(2)} s</strong> for Baseline${pct}) by lowering quality earlier when bandwidth dropped or buffer got tight.`;
+    } else {
+        bufferingLine = `<strong>Buffering:</strong> Baseline experienced less buffering (<strong>${baseStall.toFixed(2)} s</strong> vs <strong>${candStall.toFixed(2)} s</strong> for Candidate).`;
+    }
+
+    let dataLine;
+    if (Math.abs(dataDelta) < 0.1) {
+        dataLine = `<strong>Data usage:</strong> Both policies transferred virtually the same amount of data (<strong>${candSum.transferred_mb.toFixed(2)} MB</strong> Candidate vs <strong>${baseSum.transferred_mb.toFixed(2)} MB</strong> Baseline).`;
+    } else if (dataDelta > 0) {
+        dataLine = `<strong>Data usage:</strong> Candidate used <strong>${dataDelta.toFixed(2)} MB less data</strong> (${candSum.transferred_mb.toFixed(2)} MB vs ${baseSum.transferred_mb.toFixed(2)} MB) and achieved <strong>${candSum.quality_per_mb.toFixed(3)}</strong> quality per MB (Baseline: ${baseSum.quality_per_mb.toFixed(3)}).`;
+    } else {
+        dataLine = `<strong>Data usage:</strong> Baseline used <strong>${Math.abs(dataDelta).toFixed(2)} MB less data</strong> (${baseSum.transferred_mb.toFixed(2)} MB vs ${candSum.transferred_mb.toFixed(2)} MB).`;
+    }
+
+    let qualityLine;
+    if (Math.abs(qualDelta) < 0.25) {
+        qualityLine = `<strong>Picture quality:</strong> Both achieved very similar estimated quality (<strong>${candSum.quality.toFixed(2)}</strong> Candidate vs <strong>${baseSum.quality.toFixed(2)}</strong> Baseline out of 100).`;
+    } else if (qualDelta > 0) {
+        qualityLine = `<strong>Picture quality:</strong> Candidate delivered higher estimated picture quality (<strong>${candSum.quality.toFixed(2)}</strong> vs <strong>${baseSum.quality.toFixed(2)}</strong> / 100).`;
+    } else {
+        qualityLine = `<strong>Picture quality:</strong> Baseline scored higher on average picture quality (<strong>${baseSum.quality.toFixed(2)}</strong> vs <strong>${candSum.quality.toFixed(2)}</strong> / 100) because it held higher bitrates longer.`;
+    }
+
+    let startupLine;
+    if (Math.abs(startDelta) < 0.05) {
+        startupLine = `<strong>Startup time:</strong> Playback startup time was essentially unchanged (<strong>${candSum.startup_s.toFixed(2)} s</strong> Candidate vs <strong>${baseSum.startup_s.toFixed(2)} s</strong> Baseline).`;
+    } else if (startDelta > 0) {
+        startupLine = `<strong>Startup time:</strong> Candidate started playback <strong>${startDelta.toFixed(2)} s faster</strong> (${candSum.startup_s.toFixed(2)} s vs ${baseSum.startup_s.toFixed(2)} s) by keeping initial segments compact until the 8-second playout buffer filled.`;
+    } else {
+        startupLine = `<strong>Startup time:</strong> Baseline started playback <strong>${Math.abs(startDelta).toFixed(2)} s faster</strong> (${baseSum.startup_s.toFixed(2)} s vs ${candSum.startup_s.toFixed(2)} s).`;
+    }
+
+    let verdict;
+    if (Math.abs(stallDelta) < 0.05 && Math.abs(dataDelta) < 0.1 && Math.abs(qualDelta) < 0.25 && Math.abs(startDelta) < 0.05) {
+        verdict = "Both policies produced nearly identical outcomes on this video and network trace.";
+    } else if (stallDelta > 0.2 && qualDelta < -0.25) {
+        verdict = `Trade-off summary: Candidate reduced buffering by ${stallDelta.toFixed(2)} s in exchange for ${Math.abs(qualDelta).toFixed(2)} points of average picture quality—prioritizing smooth, uninterrupted playback.`;
+    } else if (stallDelta >= 0 && dataDelta > 1 && qualDelta < 0) {
+        verdict = `Trade-off summary: Candidate saved ${dataDelta.toFixed(2)} MB of data and started faster, trading ${Math.abs(qualDelta).toFixed(2)} points of peak quality on simpler scenes.`;
+    } else if (stallDelta >= 0 && qualDelta >= -0.25 && (startDelta > 0.05 || dataDelta > 0.1)) {
+        verdict = "Summary: Candidate improved startup responsiveness and/or data efficiency while keeping buffering and picture quality on par or better than Baseline.";
+    } else if (stallDelta < -0.2) {
+        verdict = `Trade-off summary: On this trace, Baseline experienced ${Math.abs(stallDelta).toFixed(2)} s less buffering than Candidate.`;
+    } else {
+        verdict = "Trade-off summary: Each policy balanced bitrate selection differently across bandwidth changes—compare the metrics and timeline below.";
+    }
+
+    byId("analysis-content").innerHTML = `
+        <div class="analysis-verdict">${escapeHtml(verdict)}</div>
+        <ul class="analysis-list">
+            <li>${bufferingLine}</li>
+            <li>${dataLine}</li>
+            <li>${qualityLine}</li>
+            <li>${startupLine}</li>
+        </ul>
+    `;
+}
+
+function updateTelemetryStrip(cursor, rate, baseInfo, candInfo) {
+    const traceRaw = byId("trace").value || "mobile";
+    const traceLabel = traceRaw.charAt(0).toUpperCase() + traceRaw.slice(1);
+    const netState = rate >= 3000 ? ["Strong", "is-cyan"] : rate >= 1200 ? ["Moderate", "is-blue"] : ["Constrained", "is-amber"];
+
+    const candPct = Math.min(100, Math.max(0, (candInfo.buffer / MAX_BUFFER_SCALE) * 100));
+    const basePct = Math.min(100, Math.max(0, (baseInfo.buffer / MAX_BUFFER_SCALE) * 100));
+
+    let healthLabel = "Stable";
+    let healthClass = "is-stable";
+    if (cursor >= duration) {
+        healthLabel = "Completed";
+        healthClass = "is-completed";
+    } else if (candInfo.stallActive || baseInfo.stallActive) {
+        healthLabel = "Rebuffering";
+        healthClass = "is-rebuffering";
+    } else if (cursor < Math.max(candInfo.playbackStart, baseInfo.playbackStart)) {
+        healthLabel = "Buffering";
+        healthClass = "is-buffering";
+    }
+
+    const healthPill = byId("health-pill");
+    healthPill.textContent = healthLabel;
+    healthPill.className = `health-pill ${healthClass}`;
+
+    const candBitrateText = candInfo.bitrate ? `${candInfo.bitrate} kbps (L${candInfo.levelIndex + 1})` : "Tail playout";
+    const baseBitrateText = baseInfo.bitrate ? `${baseInfo.bitrate} kbps (L${baseInfo.levelIndex + 1})` : "Tail playout";
+    const candQualText = candInfo.qualityScore !== null ? `Q ${candInfo.qualityScore.toFixed(1)}` : "Complete";
+    const baseQualText = baseInfo.qualityScore !== null ? `Q ${baseInfo.qualityScore.toFixed(1)}` : "Complete";
+
+    byId("telemetry-grid").innerHTML = `
+        <div class="tele-card">
+            <div class="tele-top">
+                <span class="tele-label">Network Condition</span>
+                <span class="tele-badge ${netState[1]}">${escapeHtml(netState[0])}</span>
+            </div>
+            <div class="tele-val">${rate.toFixed(0)} kbps</div>
+            <div class="tele-sub">${escapeHtml(traceLabel)} trace · ${(rate / 1000).toFixed(2)} Mbps</div>
+        </div>
+        <div class="tele-card">
+            <div class="tele-top">
+                <span class="tele-label">Candidate Buffer</span>
+                <span class="tele-badge is-cyan">Candidate</span>
+            </div>
+            <div class="tele-val">${candInfo.buffer.toFixed(1)} s</div>
+            <div class="progress-track"><div class="progress-fill is-cyan" style="width:${candPct.toFixed(1)}%"></div></div>
+        </div>
+        <div class="tele-card">
+            <div class="tele-top">
+                <span class="tele-label">Baseline Buffer</span>
+                <span class="tele-badge is-red">Baseline</span>
+            </div>
+            <div class="tele-val">${baseInfo.buffer.toFixed(1)} s</div>
+            <div class="progress-track"><div class="progress-fill is-red" style="width:${basePct.toFixed(1)}%"></div></div>
+        </div>
+        <div class="tele-card">
+            <div class="tele-top">
+                <span class="tele-label">Selected Bitrate</span>
+                <span class="tele-badge is-cyan">${escapeHtml(candQualText)}</span>
+            </div>
+            <div class="tele-val">${escapeHtml(candBitrateText)}</div>
+            <div class="tele-sub">Baseline: ${escapeHtml(baseBitrateText)} · ${escapeHtml(baseQualText)}</div>
+        </div>
+    `;
+}
+
+function updateSliderFill() {
+    if (!slider || !slider.style) return;
+    const max = Number(slider.max) || 1;
+    const val = Number(slider.value) || 0;
+    const pct = Math.min(100, Math.max(0, (val / max) * 100));
+    slider.style.background = `linear-gradient(90deg, #22d3ee 0%, #22d3ee ${pct}%, rgba(148, 163, 184, 0.2) ${pct}%)`;
+}
+
+function updateInspector(cursor) {
     if (!replay) return;
+    const rate = networkRateAt(replay.network, cursor);
+    const baseCum = cumulativeAt(seriesMap.baseline, cursor);
+    const candCum = cumulativeAt(seriesMap.candidate, cursor);
+
+    const baseInfo = policySnapshotAt("baseline", cursor);
+    const candInfo = policySnapshotAt("candidate", cursor);
+
+    updateTelemetryStrip(cursor, rate, baseInfo, candInfo);
+    updateSliderFill();
+
+    const baseSelection = baseInfo.bitrate ? baseInfo.bitrate + " kbps" : "Playback tail";
+    const candSelection = candInfo.bitrate ? candInfo.bitrate + " kbps" : "Playback tail";
+    const baseStallTxt = baseInfo.lastStall ? ` · last stall ${baseInfo.lastStall.toFixed(2)} s` : "";
+    const candStallTxt = candInfo.lastStall ? ` · last stall ${candInfo.lastStall.toFixed(2)} s` : "";
+
+    byId("inspector-cards").innerHTML = `
+        <div class="inspector-cell">
+            <div class="cell-title">Timestamp</div>
+            <div class="cell-val">${cursor.toFixed(1)} s</div>
+            <div class="cell-meta">of ${duration.toFixed(0)} s total timeline</div>
+        </div>
+        <div class="inspector-cell">
+            <div class="cell-title">Network Speed</div>
+            <div class="cell-val">${rate.toFixed(0)} kbps</div>
+            <div class="cell-meta">${(rate / 1000).toFixed(2)} Mbps available</div>
+        </div>
+        <div class="inspector-cell">
+            <div class="cell-title baseline">Baseline</div>
+            <div class="cell-val">${baseCum.toFixed(2)} s buffered</div>
+            <div class="cell-meta">${baseSelection} · buf ${baseInfo.buffer.toFixed(1)} s${baseStallTxt}</div>
+        </div>
+        <div class="inspector-cell">
+            <div class="cell-title candidate">Candidate</div>
+            <div class="cell-val">${candCum.toFixed(2)} s buffered</div>
+            <div class="cell-meta">${candSelection} · buf ${candInfo.buffer.toFixed(1)} s${candStallTxt}</div>
+        </div>
+    `;
+
+    byId("readout").textContent =
+        `${cursor.toFixed(1)} s · ${rate.toFixed(0)} kbps network · ` +
+        `baseline ${baseCum.toFixed(2)} s cum. stall (${baseSelection}, buf ${baseInfo.buffer.toFixed(1)} s) · ` +
+        `candidate ${candCum.toFixed(2)} s cum. stall (${candSelection}, buf ${candInfo.buffer.toFixed(1)} s)`;
+}
+
+function draw() {
+    if (!replay || !replay.baseline.steps.length) return;
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
+    if (!width || !height) return;
+
     const ratio = window.devicePixelRatio || 1;
     canvas.width = width * ratio;
     canvas.height = height * ratio;
-    context.scale(ratio, ratio);
-    context.font = "12px ui-monospace, monospace";
-    const left = 47, right = width - 12;
-    const x = time => left + (right - left) * time / duration;
-    const all = policies.flatMap(([key]) => replay[key].steps);
-    const networkMax = Math.max(...replay.network.map(([, rate]) => rate));
-    const bufferMax = Math.max(1, ...all.map(step => step.buffer_s));
-    const rateMax = Math.max(...replay.levels);
-    const tracks = [
-        ["Bandwidth (kbps)", networkMax.toFixed(0), networkMax],
-        ["Buffer at segment arrival (s)", bufferMax.toFixed(0), bufferMax],
-        ["Selected bitrate (kbps)", String(rateMax), rateMax],
-    ];
-    const trackTop = row => 19 + row * 96;
-    const y = (row, value) => trackTop(row) + 62 * (1 - value / tracks[row][2]);
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
 
-    tracks.forEach(([label, peak], row) => {
-        context.fillStyle = "#dae3e7";
-        context.fillText(label, left, trackTop(row) - 5);
-        context.fillText(peak, 0, trackTop(row) + 10);
-        context.fillText("0", 0, y(row, 0));
-        context.strokeStyle = "#354653";
-        context.strokeRect(left, trackTop(row), right - left, 62);
+    const basePts = seriesMap.baseline;
+    const candPts = seriesMap.candidate;
+    const maxY = Math.max(
+        basePts.length ? basePts[basePts.length - 1][1] : 0,
+        candPts.length ? candPts[candPts.length - 1][1] : 0
+    );
+    const { ceiling, step, ticks } = niceTicks(maxY, 5);
+
+    context.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
+    const maxTickWidth = Math.max(...ticks.map(t => context.measureText(formatTick(t, step)).width));
+    const left = Math.max(58, Math.ceil(maxTickWidth) + 20);
+    const right = width - 18;
+    const top = 34;
+    const bottom = height - 42;
+    const plotW = Math.max(40, right - left);
+    const plotH = Math.max(40, bottom - top);
+
+    plotBounds = { left, right, top, bottom, plotW, plotH, ceiling };
+
+    const xOf = t => left + (t / duration) * plotW;
+    const yOf = v => bottom - (v / ceiling) * plotH;
+
+    context.clearRect(0, 0, width, height);
+
+    // Horizontal Y-axis title (never rotated vertically)
+    context.fillStyle = "#cbd5e1";
+    context.font = "600 12px Inter, 'Segoe UI', system-ui, sans-serif";
+    context.textAlign = "left";
+    context.textBaseline = "top";
+    context.fillText("Cumulative Buffering Time (seconds)", left, 8);
+
+    // Grid lines and Y ticks
+    context.font = "11.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+    context.textBaseline = "middle";
+    ticks.forEach(tick => {
+        const y = yOf(tick);
+        context.strokeStyle = tick === 0 ? "rgba(148, 163, 184, 0.35)" : "rgba(148, 163, 184, 0.12)";
+        context.lineWidth = 1;
+        context.beginPath();
+        context.moveTo(left, y);
+        context.lineTo(right, y);
+        context.stroke();
+
+        context.fillStyle = "#94a3b8";
+        context.textAlign = "right";
+        context.fillText(formatTick(tick, step), left - 10, y);
     });
 
-    function line(points, row, color, dashed = false) {
+    // Vertical X grid lines and X ticks
+    const xTickCount = width < 520 ? 4 : 6;
+    const { step: xStep } = niceTicks(duration, xTickCount);
+    context.textBaseline = "top";
+    let lastTickX = -Infinity;
+    for (let t = 0; t <= duration + xStep * 0.001; t += xStep) {
+        const clamped = Math.min(t, duration);
+        const x = xOf(clamped);
+        if (x - lastTickX < 38 && clamped < duration) continue;
+        context.strokeStyle = clamped === 0 ? "rgba(148, 163, 184, 0.35)" : "rgba(148, 163, 184, 0.10)";
+        context.lineWidth = 1;
+        context.beginPath();
+        context.moveTo(x, top);
+        context.lineTo(x, bottom);
+        context.stroke();
+
+        context.fillStyle = "#94a3b8";
+        context.textAlign = clamped === 0 ? "left" : (x >= right - 18 ? "right" : "center");
+        context.fillText(clamped.toFixed(0) + "s", x, bottom + 8);
+        lastTickX = x;
+    }
+    if (right - lastTickX > 44) {
+        context.fillStyle = "#94a3b8";
+        context.textAlign = "right";
+        context.fillText(duration.toFixed(0) + "s", right, bottom + 8);
+    }
+
+    // X-axis title
+    context.fillStyle = "#cbd5e1";
+    context.font = "600 12px Inter, 'Segoe UI', system-ui, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "bottom";
+    context.fillText("Video Playback Timeline (seconds)", left + plotW / 2, height - 2);
+
+    function drawLine(points, color, dashed, lineWidth, glowColor) {
+        if (!points.length) return;
+        context.save();
         context.beginPath();
         context.strokeStyle = color;
-        context.setLineDash(dashed ? [5, 4] : []);
-        points.forEach(([time, value], index) => {
-            if (index) context.lineTo(x(time), y(row, value));
-            else context.moveTo(x(time), y(row, value));
+        context.lineWidth = lineWidth;
+        context.lineJoin = "round";
+        context.lineCap = "round";
+        context.shadowColor = glowColor;
+        context.shadowBlur = 7;
+        context.setLineDash(dashed ? [8, 6] : []);
+        points.forEach(([t, v], idx) => {
+            const px = xOf(Math.min(t, duration));
+            const py = yOf(v);
+            if (idx === 0) context.moveTo(px, py);
+            else context.lineTo(px, py);
         });
         context.stroke();
-        context.setLineDash([]);
+        context.restore();
     }
-    const network = replay.network.filter(([time]) => time <= duration);
-    const bandwidth = network.flatMap(([time, rate], index) => [
-        [time, rate], [network[index + 1]?.[0] ?? duration, rate],
-    ]);
-    line(bandwidth, 0, "#e0bd74");
 
-    for (const [key, color] of policies) {
-        const steps = replay[key].steps;
-        const dashed = key === "candidate";
-        line([[0, 0], ...steps.map(step => [step.finished_at, step.buffer_s])], 1, color, dashed);
-        line(steps.flatMap(step => {
-            const rate = replay.levels[step.level];
-            return [[step.started_at, rate], [step.finished_at, rate]];
-        }), 2, color, dashed);
-        context.fillStyle = "#ff9785";
-        for (const step of steps.filter(step => step.stall_s > 0)) {
-            context.fillRect(x(step.finished_at), y(1, 0) + (dashed ? 6 : 1), 2, 4);
+    const cutoffTime = drawProgress < 1 ? duration * drawProgress : duration;
+    const visibleBase = clipSeriesToTime(basePts, cutoffTime);
+    const visibleCand = clipSeriesToTime(candPts, cutoffTime);
+
+    drawLine(visibleBase, "#ef4444", false, 3.5, "rgba(239, 68, 68, 0.35)");
+    drawLine(visibleCand, "#22d3ee", true, 2.5, "rgba(34, 211, 238, 0.4)");
+
+    if (drawProgress < 1 && visibleBase.length && visibleCand.length) {
+        const [bt, by] = visibleBase[visibleBase.length - 1];
+        const [ct, cy] = visibleCand[visibleCand.length - 1];
+        for (const [pt, py, color] of [[bt, by, "#ef4444"], [ct, cy, "#22d3ee"]]) {
+            context.save();
+            context.beginPath();
+            context.fillStyle = color;
+            context.shadowColor = color;
+            context.shadowBlur = 10;
+            context.arc(xOf(Math.min(pt, duration)), yOf(py), 4, 0, Math.PI * 2);
+            context.fill();
+            context.restore();
         }
     }
-    const cursor = Number(slider.value);
-    context.strokeStyle = "#e8e9e1";
-    context.beginPath();
-    context.moveTo(x(cursor), trackTop(0));
-    context.lineTo(x(cursor), y(2, 0));
-    context.stroke();
-    context.fillStyle = "#dae3e7";
-    context.fillText("0 s", left, 300);
-    context.textAlign = "right";
-    context.fillText(duration.toFixed(0) + " s", right, 300);
-    context.textAlign = "start";
 
-    const rate = network.findLast(([time]) => time <= cursor)?.[1];
-    const details = policies.map(([key]) => {
-        const steps = replay[key].steps;
-        const current = steps.find(step => step.finished_at > cursor);
-        const last = steps.findLast(step => step.finished_at <= cursor);
-        const selection = current ? replay.levels[current.level] + " kbps" : "downloads complete";
-        const stall = last?.stall_s ? ", " + last.stall_s.toFixed(1) + " s stall" : "";
-        return key + " " + selection + ", last arrival buffer " + (last?.buffer_s ?? 0).toFixed(1) + " s" + stall;
-    });
-    byId("readout").textContent = cursor.toFixed(1) + " s · " + rate + " kbps network · " + details.join(" · ");
+    // Active inspection cursor (from timeline slider)
+    const cursor = Number(slider.value);
+    const cursorX = xOf(cursor);
+    context.save();
+    context.strokeStyle = "rgba(241, 245, 249, 0.75)";
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.moveTo(cursorX, top);
+    context.lineTo(cursorX, bottom);
+    context.stroke();
+
+    const baseAtCursor = cumulativeAt(basePts, cursor);
+    const candAtCursor = cumulativeAt(candPts, cursor);
+    for (const [val, color] of [[baseAtCursor, "#ef4444"], [candAtCursor, "#22d3ee"]]) {
+        context.beginPath();
+        context.fillStyle = color;
+        context.arc(cursorX, yOf(val), 4.5, 0, Math.PI * 2);
+        context.fill();
+        context.strokeStyle = "#080f1e";
+        context.lineWidth = 1.5;
+        context.stroke();
+    }
+    context.restore();
+
+    if (hoverTime !== null) {
+        const hx = xOf(hoverTime);
+        context.save();
+        context.strokeStyle = "rgba(34, 211, 238, 0.45)";
+        context.setLineDash([3, 3]);
+        context.lineWidth = 1;
+        context.beginPath();
+        context.moveTo(hx, top);
+        context.lineTo(hx, bottom);
+        context.stroke();
+        context.restore();
+    }
+
+    updateInspector(cursor);
 }
 
-async function run() {
-    const button = controls.querySelector("button");
-    button.disabled = true;
-    byId("status").textContent = "Running replay…";
+function handlePointerMove(event) {
+    if (!replay || !plotBounds) return;
+    const rect = canvas.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const py = event.clientY - rect.top;
+    const { left, right, top, bottom, plotW } = plotBounds;
+
+    if (px < left || px > right || py < top || py > bottom) {
+        hoverTime = null;
+        tooltip.hidden = true;
+        draw();
+        return;
+    }
+
+    const t = Math.max(0, Math.min(duration, ((px - left) / plotW) * duration));
+    hoverTime = t;
+    const baseVal = cumulativeAt(seriesMap.baseline, t);
+    const candVal = cumulativeAt(seriesMap.candidate, t);
+    const rate = networkRateAt(replay.network, t);
+
+    tooltip.innerHTML =
+        `<div><strong>${t.toFixed(1)} s</strong> · ${rate.toFixed(0)} kbps</div>` +
+        `<div style="color:#fca5a5">Baseline:  ${baseVal.toFixed(2)} s</div>` +
+        `<div style="color:#67e8f9">Candidate: ${candVal.toFixed(2)} s</div>`;
+    tooltip.hidden = false;
+
+    const tipW = tooltip.offsetWidth || 170;
+    const tipH = tooltip.offsetHeight || 64;
+    const tipX = px + 14 + tipW > rect.width ? px - tipW - 14 : px + 14;
+    const tipY = Math.max(8, Math.min(rect.height - tipH - 8, py - tipH / 2));
+    tooltip.style.left = tipX + "px";
+    tooltip.style.top = tipY + "px";
+    draw();
+}
+
+function handlePointerLeave() {
+    if (hoverTime === null && tooltip.hidden) return;
+    hoverTime = null;
+    tooltip.hidden = true;
+    draw();
+}
+
+function handleChartClick(event) {
+    if (!replay || !plotBounds) return;
+    const rect = canvas.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const { left, right, plotW } = plotBounds;
+    if (px < left || px > right) return;
+    const t = Math.max(0, Math.min(duration, ((px - left) / plotW) * duration));
+    slider.value = t.toFixed(1);
+    draw();
+}
+
+async function run(userTriggered = false) {
+    const button = controls.querySelector("button[type='submit']");
+    const btnLabel = button?.querySelector?.(".btn-label");
+    const skeleton = byId("loading-skeleton");
+    const errorPanel = byId("error-panel");
+    const resultsEl = byId("results");
+
+    if (button) button.disabled = true;
+    if (btnLabel) btnLabel.textContent = "Running…";
+    if (errorPanel) errorPanel.hidden = true;
+    if (resultsEl) resultsEl.hidden = true;
+    if (skeleton) skeleton.hidden = false;
+
+    setBadge("running", "Running Simulation…");
+    byId("status").textContent = "Running Baseline and Candidate replay…";
+
     try {
-        const query = new URLSearchParams({clip: byId("clip").value, trace: byId("trace").value});
-        replay = await request("?" + query);
-        duration = Math.ceil(Math.max(...policies.map(([key]) => replay[key].ended_at)));
+        const clipName = byId("clip").value;
+        const traceName = byId("trace").value;
+        const query = new URLSearchParams({ clip: clipName, trace: traceName });
+        const data = await request("?" + query);
+        if (!data.baseline?.steps?.length || !data.candidate?.steps?.length) {
+            throw new Error("Replay returned no simulation steps.");
+        }
+
+        replay = data;
+        duration = Math.max(
+            1,
+            Math.ceil(Math.max(data.baseline.ended_at || 0, data.candidate.ended_at || 0))
+        );
+        seriesMap = {
+            baseline: buildCumulativeSeries(data.baseline.steps, duration),
+            candidate: buildCumulativeSeries(data.candidate.steps, duration),
+        };
+        byId("identical-badge").hidden = !seriesAreIdentical(seriesMap.baseline, seriesMap.candidate);
+
         slider.max = duration;
         slider.value = 0;
-        const rows = metrics.map(([label, field, format]) => {
-            const row = document.createElement("tr");
-            const name = document.createElement("th");
-            name.scope = "row";
-            name.textContent = label;
-            row.append(name);
-            for (const [key] of policies) row.insertCell().textContent = format(replay[key].summary[field]);
-            return row;
-        });
-        byId("metrics").replaceChildren(...rows);
-        byId("results").hidden = false;
-        byId("status").textContent = replay.baseline.steps.length + " segments replayed for each policy.";
-        draw();
+
+        if (skeleton) skeleton.hidden = true;
+        resultsEl.hidden = false;
+        resultsEl.classList.remove("is-entering");
+        void resultsEl.offsetWidth;
+        resultsEl.classList.add("is-entering");
+
+        renderSummaryCards(data);
+        renderMetricsTable(data);
+        renderAnalysis(data);
+
+        byId("status").textContent =
+            `${data.baseline.steps.length} segments simulated on "${clipName}" (${traceName} trace).`;
+        setBadge("ready", "Analytics Ready");
+        startGraphAnimation();
+        if (userTriggered) {
+            showToast("success", "Replay completed", `${clipName} on ${traceName} trace (${data.baseline.steps.length} segments).`);
+        }
     } catch (error) {
-        replay = undefined;
-        byId("results").hidden = true;
+        replay = null;
+        if (skeleton) skeleton.hidden = true;
+        resultsEl.hidden = true;
+        if (errorPanel) {
+            errorPanel.hidden = false;
+            const errMsg = byId("error-message");
+            if (errMsg) errMsg.textContent = error.message;
+        }
         byId("status").textContent = "Replay unavailable. " + error.message;
+        setBadge("error", "Simulation Error");
+        showToast("error", "Replay failed", error.message);
     } finally {
-        button.disabled = false;
+        if (button) button.disabled = false;
+        if (btnLabel) btnLabel.textContent = "Run Replay";
+    }
+}
+
+function initNavigation() {
+    const nav = byId("side-nav");
+    if (!nav || typeof nav.querySelectorAll !== "function") return;
+    const links = Array.from(nav.querySelectorAll(".nav-link"));
+    const setActive = sectionId => {
+        links.forEach(link => {
+            link.classList.toggle("is-active", link.getAttribute("data-section") === sectionId);
+        });
+    };
+
+    links.forEach(link => {
+        link.addEventListener("click", () => {
+            setActive(link.getAttribute("data-section"));
+        });
+    });
+
+    if (typeof IntersectionObserver === "function") {
+        const observer = new IntersectionObserver(entries => {
+            const visible = entries.find(entry => entry.isIntersecting);
+            if (visible?.target?.id) setActive(visible.target.id);
+        }, { rootMargin: "-25% 0px -60% 0px", threshold: 0.05 });
+
+        links.forEach(link => {
+            const target = byId(link.getAttribute("data-section"));
+            if (target) observer.observe(target);
+        });
     }
 }
 
 async function start() {
+    initNavigation();
     try {
+        setBadge("running", "Loading Profiles…");
         const options = await request();
         for (const [id, values, initial] of [
-            ["clip", options.clips, "football"], ["trace", options.traces, "mobile"],
+            ["clip", options.clips || [], "football"],
+            ["trace", options.traces || [], "mobile"],
         ]) {
             byId(id).replaceChildren(...values.map(value => new Option(value, value)));
             if (values.includes(initial)) byId(id).value = initial;
         }
-        await run();
+        await run(false);
     } catch (error) {
+        const skeleton = byId("loading-skeleton");
+        const errorPanel = byId("error-panel");
+        if (skeleton) skeleton.hidden = true;
+        if (errorPanel) {
+            errorPanel.hidden = false;
+            const errMsg = byId("error-message");
+            if (errMsg) errMsg.textContent = error.message;
+        }
         byId("status").textContent = "Could not load the replay menu. " + error.message;
+        setBadge("error", "Server Offline");
+        showToast("error", "API connection failed", error.message);
     }
 }
+
 controls.addEventListener("submit", event => {
     event.preventDefault();
-    run();
+    run(true);
 });
 slider.addEventListener("input", draw);
+canvas.addEventListener("mousemove", handlePointerMove);
+canvas.addEventListener("mouseleave", handlePointerLeave);
+canvas.addEventListener("click", handleChartClick);
 new ResizeObserver(draw).observe(canvas);
 start();

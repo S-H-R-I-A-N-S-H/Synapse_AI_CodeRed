@@ -26,13 +26,49 @@ def play_data(clip, trace, policy):
 
 
 class Desk(BaseHTTPRequestHandler):
-    def send(self, body, mime, status=200):
+    def send(self, body, mime, status=200, extra_headers=None):
         self.send_response(status)
         self.send_header("Content-Type", mime if mime == "video/mp4" else mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if mime == "video/mp4":
+            self.send_header("Accept-Ranges", "bytes")
+        if extra_headers:
+            for key, value in extra_headers.items():
+                self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
+
+    def send_media(self, path, mime):
+        data = path.read_bytes()
+        range_header = self.headers.get("Range")
+        if not range_header or not range_header.startswith("bytes="):
+            self.send(data, mime)
+            return
+        spec = range_header[6:].split(",")[0].strip()
+        start_str, _, end_str = spec.partition("-")
+        total = len(data)
+        try:
+            if start_str == "":
+                suffix = int(end_str)
+                start = max(0, total - suffix)
+                end = total - 1
+            else:
+                start = int(start_str)
+                end = int(end_str) if end_str else total - 1
+        except ValueError:
+            self.send_error(416)
+            return
+        if start < 0 or start >= total or end < start:
+            self.send_error(416)
+            return
+        end = min(end, total - 1)
+        self.send(
+            data[start:end + 1],
+            mime,
+            status=206,
+            extra_headers={"Content-Range": f"bytes {start}-{end}/{total}"},
+        )
 
     def send_json(self, data, status=200):
         self.send(json.dumps(data, allow_nan=False).encode(), "application/json", status)
@@ -41,7 +77,10 @@ class Desk(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path in ASSETS:
             filename, mime = ASSETS[url.path]
-            self.send((UI / filename).read_bytes(), mime)
+            if mime == "video/mp4":
+                self.send_media(UI / filename, mime)
+            else:
+                self.send((UI / filename).read_bytes(), mime)
         elif url.path == "/replay":
             self.replay_request(parse_qs(url.query))
         else:
