@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import unittest
 
@@ -8,6 +9,7 @@ from policy import (
     choose_level,
     decide_level,
     estimate_safe_bandwidth,
+    explain_step,
     get_mode_params,
     make_policy,
 )
@@ -141,6 +143,43 @@ class PolicyTests(unittest.TestCase):
             make_policy("balanced", data_cap_mb=-5.0, total_segments=10)
         with self.assertRaises(ValueError):
             make_policy("balanced", data_cap_mb=50.0, total_segments=None)
+
+    def test_explain_step_generates_valid_counterfactual_json(self):
+        ctrl = make_policy("balanced")
+        calm_state = State(
+            segment_index=5,
+            complexity=0.10,
+            quality=(75.0, 88.0, 95.0, 96.5, 97.2),
+            buffer_s=12.0,
+            recent_kbps=(8000.0, 8200.0, 7900.0),
+            previous_level=2,
+        )
+        ctrl(calm_state)
+        exp = explain_step(ctrl.history[0], mode="balanced")
+        encoded = json.dumps(exp, allow_nan=False)
+        self.assertIn("reason_code", encoded)
+        self.assertEqual(exp["selected_level"], 2)
+        self.assertEqual(exp["reason_code"], "MARGINAL_UTILITY_CAP")
+        self.assertIsNotNone(exp["counterfactual"])
+        self.assertEqual(exp["counterfactual"]["vs_bitrate_kbps"], 3000)
+
+    def test_explain_step_covers_cold_start_optimal_and_cap_mask(self):
+        ctrl = make_policy("balanced", data_cap_mb=10.0, total_segments=100)
+        ctrl(State(0, 0.5, (35.0, 58.0, 76.0, 88.0, 94.0), 0.0, (), None))
+        exp0 = explain_step(ctrl.history[0], mode="balanced")
+        self.assertEqual(exp0["reason_code"], "DATA_BUDGET_CAP_MASK")
+
+        ctrl_cold = make_policy("balanced")
+        ctrl_cold(State(0, 0.5, (35.0, 58.0, 76.0, 88.0, 94.0), 0.0, (), None))
+        exp_cold = explain_step(ctrl_cold.history[0], mode="balanced")
+        self.assertIn(exp_cold["reason_code"], ("STALL_RISK_GUARD", "VOLATILITY_HEADROOM"))
+
+        ctrl_top = make_policy("live")
+        ctrl_top(State(5, 0.95, (30.0, 52.0, 72.0, 88.0, 98.0), 15.0, (12000.0, 12000.0, 12000.0), 4))
+        exp_top = explain_step(ctrl_top.history[0], mode="live")
+        self.assertEqual(exp_top["selected_level"], 4)
+        self.assertEqual(exp_top["reason_code"], "OPTIMAL_QUALITY")
+        self.assertIsNone(exp_top["counterfactual"])
 
 
 if __name__ == "__main__":

@@ -80,13 +80,13 @@ When improving or adding viewer-facing controls or charts in `web/`:
 > **Agents:** Update this board when starting a task and immediately after finishing a task.
 
 ### In Progress
-- [ ] **Task 4 — Explainability & Telemetry Contract (for UI Teammate)** `[algo/agent]`: Spec and expose structured per-segment JSON (`reason_code`, `plain_english`, `factors`, `score_breakdown`, `counterfactual`) in `/replay` API.
+- [ ] **Task 5 — Benchmark Suite & Trade-Off Report** `[algo/agent]`: Run and verify comparisons across `news`, `football`, `animation` and `mobile.csv`, `home.csv`, `evening.csv`, plus edge-case traces and modes/caps.
 
 ### Next Tasks
-- [ ] **Task 5 — Benchmark Suite & Trade-Off Report**: Run and verify comparisons across `news`, `football`, `animation` and `mobile.csv`, `home.csv`, `evening.csv`, plus edge-case traces.
 - [ ] **UI Track (Teammate)**: Enhance Replay Desk (`web/`) with non-technical explanations, flowcharts, illustrations, and interactive viewer controls consuming the telemetry API.
 
 ### Completed
+- [x] **Task 4 — Explainability & Telemetry Contract (for UI Teammate)**: Implemented `explain_step()` in `policy.py` (8 `reason_code`s, `plain_english`, `factors`, `score_breakdown`, `counterfactual`) and wired `mode`, `data_cap_mb`, and `explanations` into `desk.py` `/replay`. Verified with 17/17 unit tests and live `/replay` HTTP 200/400 checks.
 - [x] **Task 3 — Viewer Modes & Data-Budget Pacing**: Added `LAVAController` and `make_policy(mode, data_cap_mb, total_segments)` in `policy.py` with online Lagrangian dual $\lambda_t$ pacing and hard reserve feasibility mask. Verified with 15/15 unit tests (`tests/test_policy.py`, `tests/test_sim_and_trace.py`) and `sim.py`.
 - [x] **Task 2 — Multi-Objective Smart ABR Core (`policy.py`)**: Implemented LAVA core engine (`ModeParams`, `estimate_safe_bandwidth`, `concave_utility`, `buffer_penalty`, `smoothness_penalty`, `decide_level`, `choose_level`). Verified with 11/11 unit tests (`tests/test_policy.py`, `tests/test_sim_and_trace.py`) and `sim.py` across `home.csv`, `mobile.csv`, and `evening.csv`.
 - [x] **Task 1 — Simulator Bug Fixes & Regression Tests**: Fixed 1× buffer drain (`sim.py`), target-buffer `startup` timing (`sim.py`), and `bisect_right` edge-rate lookup (`trace.py`). Verified with 5 unit tests in `tests/test_sim_and_trace.py` and `sim.py` across `home.csv`, `mobile.csv`, and `evening.csv`.

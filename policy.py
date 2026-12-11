@@ -352,3 +352,135 @@ def make_policy(
 ) -> LAVAController:
     """Create a configured LAVA policy callable for sim.replay()."""
     return LAVAController(mode=mode, data_cap_mb=data_cap_mb, total_segments=total_segments)
+
+
+def _classify_reason(
+    record: StepRecord,
+    cf_level: int,
+    adv_buf: float,
+    adv_data: float,
+    adv_smooth: float,
+    delta_u: float,
+    delta_raw_q: float,
+) -> str:
+    ctx = record.context
+    if cf_level not in ctx.feasible_levels:
+        if cf_level > record.budget_max_level:
+            return "DATA_BUDGET_CAP_MASK"
+        return "COLD_START_GUARD"
+
+    if adv_buf >= adv_data and adv_buf >= adv_smooth and adv_buf > 0.0:
+        if ctx.cv > 0.30 or ctx.cliff_active:
+            return "VOLATILITY_HEADROOM"
+        return "STALL_RISK_GUARD"
+
+    if record.lam_mb > 0.0 and adv_data >= adv_smooth and adv_data > 0.0:
+        return "DATA_BUDGET_PACING"
+
+    if adv_data + adv_smooth > abs(delta_u) and adv_buf <= 0.02 and delta_raw_q <= 5.0:
+        return "MARGINAL_UTILITY_CAP"
+
+    if adv_smooth >= adv_data and adv_smooth > 0.0:
+        return "SMOOTHNESS_HOLD"
+
+    return "MARGINAL_UTILITY_CAP"
+
+
+def _plain_english(
+    reason_code: str,
+    sel_kbps: int,
+    cf_kbps: int | None,
+    delta_raw_q: float,
+    delta_mb: float,
+    record: StepRecord,
+) -> str:
+    ctx = record.context
+    buf = round(record.state.buffer_s, 1)
+    if reason_code == "OPTIMAL_QUALITY":
+        return f"Selected maximum {sel_kbps} kbps: network speed, {buf}s buffer, and budget support top quality."
+    if reason_code == "COLD_START_GUARD":
+        return f"Started conservatively at {sel_kbps} kbps (holding below {cf_kbps} kbps) until network speed is measured."
+    if reason_code == "DATA_BUDGET_CAP_MASK":
+        return f"Capped at {sel_kbps} kbps instead of {cf_kbps} kbps to reserve enough data for remaining segments."
+    if reason_code == "DATA_BUDGET_PACING":
+        return f"Chose {sel_kbps} kbps over {cf_kbps} kbps to save {abs(delta_mb):.2f} MB now so high-action scenes stay sharp later."
+    if reason_code == "VOLATILITY_HEADROOM":
+        return f"Chose {sel_kbps} kbps instead of {cf_kbps} kbps because network speed fluctuated abruptly; keeping a safety margin."
+    if reason_code == "STALL_RISK_GUARD":
+        return f"Chose {sel_kbps} kbps instead of {cf_kbps} kbps to protect the {buf}s buffer and prevent rebuffering."
+    if reason_code == "SMOOTHNESS_HOLD":
+        return f"Held {sel_kbps} kbps instead of switching to {cf_kbps} kbps to avoid distracting quality jumps."
+    return (
+        f"Kept {sel_kbps} kbps instead of {cf_kbps} kbps: this scene only gains "
+        f"+{delta_raw_q:.1f} quality points for {abs(delta_mb):.2f} MB extra data."
+    )
+
+
+def explain_step(record: StepRecord, mode: str = "balanced") -> dict[str, object]:
+    """Build exact counterfactual explainability JSON for a single segment decision."""
+    ctx = record.context
+    state = record.state
+    sel = ctx.selected_level
+    sel_kbps = LEVELS[sel]
+    s_sel = ctx.scores[sel]
+
+    prev = state.previous_level
+    if prev is not None and sel < prev:
+        cf_level: int | None = prev
+    elif sel < len(LEVELS) - 1:
+        cf_level = sel + 1
+    else:
+        cf_level = None
+
+    if cf_level is None:
+        reason_code = "OPTIMAL_QUALITY"
+        plain = _plain_english(reason_code, sel_kbps, None, 0.0, 0.0, record)
+        counterfactual = None
+    else:
+        s_cf = ctx.scores[cf_level]
+        margin = s_sel.total - s_cf.total
+        delta_u = s_sel.utility - s_cf.utility
+        adv_buf = s_cf.stall_penalty - s_sel.stall_penalty
+        adv_data = s_cf.data_cost - s_sel.data_cost
+        adv_smooth = s_cf.smoothness_penalty - s_sel.smoothness_penalty
+        delta_raw_q = state.quality[cf_level] - state.quality[sel]
+        delta_mb = SEGMENT_SIZES_MB[cf_level] - SEGMENT_SIZES_MB[sel]
+
+        reason_code = _classify_reason(
+            record, cf_level, adv_buf, adv_data, adv_smooth, delta_u, delta_raw_q
+        )
+        plain = _plain_english(reason_code, sel_kbps, LEVELS[cf_level], delta_raw_q, delta_mb, record)
+        counterfactual = {
+            "vs_bitrate_kbps": LEVELS[cf_level],
+            "margin": round(margin, 3),
+            "delta_raw_quality_pts": round(delta_raw_q, 2),
+            "delta_mb": round(delta_mb, 3),
+            "advantage_from_buffer": round(adv_buf, 3),
+            "advantage_from_data": round(adv_data, 3),
+            "advantage_from_smoothness": round(adv_smooth, 3),
+            "utility_forgone": round(abs(delta_u), 3),
+        }
+
+    return {
+        "selected_level": sel,
+        "selected_bitrate_kbps": sel_kbps,
+        "reason_code": reason_code,
+        "plain_english": plain,
+        "factors": {
+            "c_safe_kbps": round(ctx.c_safe_kbps, 1),
+            "cv": round(ctx.cv, 3),
+            "buffer_s": round(state.buffer_s, 2),
+            "projected_post_dl_buffer_s": round(s_sel.projected_post_dl_buffer_s, 2),
+            "complexity": round(state.complexity, 3),
+            "lam_mb": round(record.lam_mb, 3),
+            "mode": mode,
+        },
+        "score_breakdown": {
+            "utility": round(s_sel.utility, 3),
+            "stall_penalty": round(s_sel.stall_penalty, 3),
+            "data_cost": round(s_sel.data_cost, 3),
+            "smoothness_penalty": round(s_sel.smoothness_penalty, 3),
+            "total": round(s_sel.total, 3),
+        },
+        "counterfactual": counterfactual,
+    }
