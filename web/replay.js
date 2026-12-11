@@ -504,7 +504,83 @@ function renderMetricsTable(data) {
     byId("metrics").replaceChildren(...rows);
 }
 
+function setAnalysisStatus(text, isError = false) {
+    const pill = byId("analysis-status-pill");
+    if (!pill) return;
+    pill.textContent = text;
+    pill.classList.toggle("is-error", isError);
+}
+
+function buildInsightCard({ name, direction, baseVal, candVal, better, unit, decimals, explainImproved, explainWorse, explainTied }) {
+    const eps = decimals === 0 ? 0.5 : 0.05;
+    const diff = candVal - baseVal;
+    const absDiff = Math.abs(diff);
+
+    let state = "neutral";
+    if (absDiff >= eps) {
+        if (better === "lower") state = diff < 0 ? "improved" : "worse";
+        else state = diff > 0 ? "improved" : "worse";
+    }
+
+    let headline;
+    let explain;
+    let deltaClass = "is-neutral";
+    if (state === "improved") {
+        deltaClass = "is-improved";
+        const pct = baseVal > 1e-4 ? ` (${((absDiff / baseVal) * 100).toFixed(1)}%)` : "";
+        headline = better === "lower"
+            ? `${absDiff.toFixed(decimals)} ${unit} less${pct}`
+            : `+${absDiff.toFixed(decimals)} ${unit}${pct}`;
+        explain = explainImproved;
+    } else if (state === "worse") {
+        deltaClass = "is-worse";
+        const pct = baseVal > 1e-4 ? ` (${((absDiff / baseVal) * 100).toFixed(1)}%)` : "";
+        headline = better === "lower"
+            ? `+${absDiff.toFixed(decimals)} ${unit} more${pct}`
+            : `-${absDiff.toFixed(decimals)} ${unit}${pct}`;
+        explain = explainWorse;
+    } else {
+        headline = `Tied (${candVal.toFixed(decimals)} ${unit})`;
+        explain = explainTied;
+    }
+
+    const maxVal = Math.max(baseVal, candVal);
+    const candPct = maxVal > 1e-6 ? Math.max(4, (candVal / maxVal) * 100) : 0;
+    const basePct = maxVal > 1e-6 ? Math.max(4, (baseVal / maxVal) * 100) : 0;
+
+    return `
+        <article class="insight-card">
+            <div class="insight-card-head">
+                <span class="insight-name">${escapeHtml(name)}</span>
+                <span class="insight-dir">${escapeHtml(direction)}</span>
+            </div>
+            <div class="insight-delta ${deltaClass}">${escapeHtml(headline)}</div>
+            <p class="insight-explain">${escapeHtml(explain)}</p>
+            <div class="insight-bars">
+                <div class="insight-bar-row">
+                    <span class="bar-tag is-cand">Cand</span>
+                    <div class="bar-track"><div class="bar-fill is-cand" style="width:${candPct.toFixed(1)}%"></div></div>
+                    <span class="bar-val">${candVal.toFixed(decimals)} ${escapeHtml(unit)}</span>
+                </div>
+                <div class="insight-bar-row">
+                    <span class="bar-tag is-base">Base</span>
+                    <div class="bar-track"><div class="bar-fill is-base" style="width:${basePct.toFixed(1)}%"></div></div>
+                    <span class="bar-val">${baseVal.toFixed(decimals)} ${escapeHtml(unit)}</span>
+                </div>
+            </div>
+        </article>
+    `;
+}
+
 function renderAnalysis(data) {
+    const container = byId("analysis-content");
+    if (!container) return;
+    if (!data?.baseline?.steps?.length || !data?.candidate?.steps?.length) {
+        setAnalysisStatus("No replay data", true);
+        container.innerHTML = `<div class="analysis-empty">Run a replay to view automated policy insights.</div>`;
+        return;
+    }
+
     const baseSum = data.baseline.summary;
     const candSum = data.candidate.summary;
     const baseStall = totalStall(data.baseline.steps);
@@ -515,70 +591,116 @@ function renderAnalysis(data) {
     const qualDelta = candSum.quality - baseSum.quality;
     const startDelta = baseSum.startup_s - candSum.startup_s;
 
-    let bufferingLine;
-    if (Math.abs(stallDelta) < 0.05) {
-        if (baseStall === 0) {
-            bufferingLine = `<strong>Buffering:</strong> Both policies achieved <strong>0.00 s</strong> of buffering — the network stayed fast enough for uninterrupted playback under both strategies.`;
-        } else {
-            bufferingLine = `<strong>Buffering:</strong> Both policies experienced nearly identical buffering (<strong>${baseStall.toFixed(2)} s</strong> Baseline vs <strong>${candStall.toFixed(2)} s</strong> Candidate).`;
-        }
-    } else if (stallDelta > 0) {
-        const pct = baseStall > 0 ? ` (${((stallDelta / baseStall) * 100).toFixed(0)}% less)` : "";
-        bufferingLine = `<strong>Buffering:</strong> Candidate experienced less buffering (<strong>${candStall.toFixed(2)} s</strong> vs <strong>${baseStall.toFixed(2)} s</strong> for Baseline${pct}) by lowering quality earlier when bandwidth dropped or buffer got tight.`;
-    } else {
-        bufferingLine = `<strong>Buffering:</strong> Baseline experienced less buffering (<strong>${baseStall.toFixed(2)} s</strong> vs <strong>${candStall.toFixed(2)} s</strong> for Candidate).`;
+    setAnalysisStatus(`Analyzed · ${data.baseline.steps.length} segments`, false);
+
+    let bannerTag = "Balanced Match";
+    let bannerTagClass = "";
+    let bannerText = "Both policies produced closely matched playback metrics on this trace.";
+
+    if (stallDelta > 0.2 && qualDelta < -0.25) {
+        bannerTag = "Smoothness Priority";
+        bannerTagClass = "is-green";
+        bannerText = `Candidate cut buffering by ${stallDelta.toFixed(2)} s, trading ${Math.abs(qualDelta).toFixed(2)} quality pts for steady playback.`;
+    } else if (stallDelta >= 0 && dataDelta > 1 && qualDelta < -0.25) {
+        bannerTag = "Data Efficient";
+        bannerTagClass = "is-green";
+        bannerText = `Candidate saved ${dataDelta.toFixed(2)} MB and started ${startDelta > 0.05 ? startDelta.toFixed(2) + " s faster" : "smoothly"} on simpler scenes.`;
+    } else if (stallDelta >= -0.05 && qualDelta >= -0.25 && (startDelta > 0.05 || dataDelta > 0.1 || stallDelta > 0.05)) {
+        bannerTag = "Candidate Ahead";
+        bannerTagClass = "is-green";
+        bannerText = "Candidate improved responsiveness or efficiency without increasing buffering or losing picture quality.";
+    } else if (stallDelta < -0.2 || (qualDelta < -0.5 && stallDelta <= 0.05)) {
+        bannerTag = "Baseline Advantage";
+        bannerTagClass = "is-base";
+        bannerText = stallDelta < -0.2
+            ? `Baseline experienced ${Math.abs(stallDelta).toFixed(2)} s less buffering than Candidate on this trace.`
+            : `Baseline achieved ${Math.abs(qualDelta).toFixed(2)} higher quality pts with equal buffering.`;
     }
 
-    let dataLine;
-    if (Math.abs(dataDelta) < 0.1) {
-        dataLine = `<strong>Data usage:</strong> Both policies transferred virtually the same amount of data (<strong>${candSum.transferred_mb.toFixed(2)} MB</strong> Candidate vs <strong>${baseSum.transferred_mb.toFixed(2)} MB</strong> Baseline).`;
-    } else if (dataDelta > 0) {
-        dataLine = `<strong>Data usage:</strong> Candidate used <strong>${dataDelta.toFixed(2)} MB less data</strong> (${candSum.transferred_mb.toFixed(2)} MB vs ${baseSum.transferred_mb.toFixed(2)} MB) and achieved <strong>${candSum.quality_per_mb.toFixed(3)}</strong> quality per MB (Baseline: ${baseSum.quality_per_mb.toFixed(3)}).`;
+    const cardsHtml = [
+        buildInsightCard({
+            name: "Buffering",
+            direction: "Lower is better",
+            baseVal: baseStall,
+            candVal: candStall,
+            better: "lower",
+            unit: "s",
+            decimals: 2,
+            explainImproved: "Candidate adapted bitrate earlier to avoid stalls.",
+            explainWorse: "Baseline held buffer slightly better during drops.",
+            explainTied: baseStall === 0 ? "Zero buffering stalls for both policies." : "Both policies stalled for the same duration.",
+        }),
+        buildInsightCard({
+            name: "Startup Time",
+            direction: "Lower is better",
+            baseVal: baseSum.startup_s,
+            candVal: candSum.startup_s,
+            better: "lower",
+            unit: "s",
+            decimals: 2,
+            explainImproved: "Candidate kept initial chunks light for faster start.",
+            explainWorse: "Baseline reached the 8s start target slightly sooner.",
+            explainTied: "Both reached the 8s playback target at the same speed.",
+        }),
+        buildInsightCard({
+            name: "Data Usage",
+            direction: "Lower saves data",
+            baseVal: baseSum.transferred_mb,
+            candVal: candSum.transferred_mb,
+            better: "lower",
+            unit: "MB",
+            decimals: 2,
+            explainImproved: "Candidate avoided overspending bits on low-gain scenes.",
+            explainWorse: "Candidate downloaded more data across higher tiers.",
+            explainTied: "Both policies transferred nearly identical total data.",
+        }),
+        buildInsightCard({
+            name: "Picture Quality",
+            direction: "Higher is better",
+            baseVal: baseSum.quality,
+            candVal: candSum.quality,
+            better: "higher",
+            unit: "pts",
+            decimals: 2,
+            explainImproved: "Candidate captured higher average proxy quality.",
+            explainWorse: "Baseline stayed at higher bitrates longer.",
+            explainTied: "Both achieved virtually identical visual quality.",
+        }),
+    ].join("");
+
+    const bufPhrase = Math.abs(stallDelta) < 0.05
+        ? (baseStall === 0 ? "Neither policy experienced buffering (0.00 s)" : `Both had similar buffering (~${candStall.toFixed(2)} s)`)
+        : (stallDelta > 0 ? `Candidate reduced buffering by ${stallDelta.toFixed(2)} s` : `Baseline had ${Math.abs(stallDelta).toFixed(2)} s less buffering`);
+
+    const dataPhrase = Math.abs(dataDelta) < 0.1
+        ? "both used virtually the same data"
+        : (dataDelta > 0 ? `Candidate used ${dataDelta.toFixed(2)} MB less data` : `Baseline used ${Math.abs(dataDelta).toFixed(2)} MB less data`);
+
+    const qualPhrase = Math.abs(qualDelta) < 0.25
+        ? "picture quality was nearly identical"
+        : (qualDelta > 0 ? `Candidate scored ${qualDelta.toFixed(2)} pts higher in quality` : `Baseline scored ${Math.abs(qualDelta).toFixed(2)} pts higher in quality`);
+
+    let tradeoffPhrase;
+    if (stallDelta > 0.2 && qualDelta < -0.25) {
+        tradeoffPhrase = "There is a clear smoothness-for-quality trade-off: Candidate stepped down earlier to protect playback continuity.";
+    } else if (dataDelta > 1 && qualDelta < -0.25) {
+        tradeoffPhrase = "There is a data-vs-peak-quality trade-off: Candidate conserved bandwidth on lower-complexity scenes.";
+    } else if (stallDelta < -0.2 && qualDelta > 0.25) {
+        tradeoffPhrase = "Candidate pushed for higher picture quality at the cost of extra buffering.";
     } else {
-        dataLine = `<strong>Data usage:</strong> Baseline used <strong>${Math.abs(dataDelta).toFixed(2)} MB less data</strong> (${baseSum.transferred_mb.toFixed(2)} MB vs ${candSum.transferred_mb.toFixed(2)} MB).`;
+        tradeoffPhrase = "No major smoothness-vs-quality penalty occurred on this trace.";
     }
 
-    let qualityLine;
-    if (Math.abs(qualDelta) < 0.25) {
-        qualityLine = `<strong>Picture quality:</strong> Both achieved very similar estimated quality (<strong>${candSum.quality.toFixed(2)}</strong> Candidate vs <strong>${baseSum.quality.toFixed(2)}</strong> Baseline out of 100).`;
-    } else if (qualDelta > 0) {
-        qualityLine = `<strong>Picture quality:</strong> Candidate delivered higher estimated picture quality (<strong>${candSum.quality.toFixed(2)}</strong> vs <strong>${baseSum.quality.toFixed(2)}</strong> / 100).`;
-    } else {
-        qualityLine = `<strong>Picture quality:</strong> Baseline scored higher on average picture quality (<strong>${baseSum.quality.toFixed(2)}</strong> vs <strong>${candSum.quality.toFixed(2)}</strong> / 100) because it held higher bitrates longer.`;
-    }
-
-    let startupLine;
-    if (Math.abs(startDelta) < 0.05) {
-        startupLine = `<strong>Startup time:</strong> Playback startup time was essentially unchanged (<strong>${candSum.startup_s.toFixed(2)} s</strong> Candidate vs <strong>${baseSum.startup_s.toFixed(2)} s</strong> Baseline).`;
-    } else if (startDelta > 0) {
-        startupLine = `<strong>Startup time:</strong> Candidate started playback <strong>${startDelta.toFixed(2)} s faster</strong> (${candSum.startup_s.toFixed(2)} s vs ${baseSum.startup_s.toFixed(2)} s) by keeping initial segments compact until the 8-second playout buffer filled.`;
-    } else {
-        startupLine = `<strong>Startup time:</strong> Baseline started playback <strong>${Math.abs(startDelta).toFixed(2)} s faster</strong> (${baseSum.startup_s.toFixed(2)} s vs ${candSum.startup_s.toFixed(2)} s).`;
-    }
-
-    let verdict;
-    if (Math.abs(stallDelta) < 0.05 && Math.abs(dataDelta) < 0.1 && Math.abs(qualDelta) < 0.25 && Math.abs(startDelta) < 0.05) {
-        verdict = "Both policies produced nearly identical outcomes on this video and network trace.";
-    } else if (stallDelta > 0.2 && qualDelta < -0.25) {
-        verdict = `Trade-off summary: Candidate reduced buffering by ${stallDelta.toFixed(2)} s in exchange for ${Math.abs(qualDelta).toFixed(2)} points of average picture quality—prioritizing smooth, uninterrupted playback.`;
-    } else if (stallDelta >= 0 && dataDelta > 1 && qualDelta < 0) {
-        verdict = `Trade-off summary: Candidate saved ${dataDelta.toFixed(2)} MB of data and started faster, trading ${Math.abs(qualDelta).toFixed(2)} points of peak quality on simpler scenes.`;
-    } else if (stallDelta >= 0 && qualDelta >= -0.25 && (startDelta > 0.05 || dataDelta > 0.1)) {
-        verdict = "Summary: Candidate improved startup responsiveness and/or data efficiency while keeping buffering and picture quality on par or better than Baseline.";
-    } else if (stallDelta < -0.2) {
-        verdict = `Trade-off summary: On this trace, Baseline experienced ${Math.abs(stallDelta).toFixed(2)} s less buffering than Candidate.`;
-    } else {
-        verdict = "Trade-off summary: Each policy balanced bitrate selection differently across bandwidth changes—compare the metrics and timeline below.";
-    }
-
-    byId("analysis-content").innerHTML = `
-        <div class="analysis-verdict">${escapeHtml(verdict)}</div>
-        <ul class="analysis-list">
-            <li>${bufferingLine}</li>
-            <li>${dataLine}</li>
-            <li>${qualityLine}</li>
-            <li>${startupLine}</li>
-        </ul>
+    container.innerHTML = `
+        <div class="insight-banner">
+            <span class="insight-banner-tag ${bannerTagClass}">${escapeHtml(bannerTag)}</span>
+            <p class="insight-banner-text">${escapeHtml(bannerText)}</p>
+        </div>
+        <div class="insight-grid">${cardsHtml}</div>
+        <div class="overall-insight">
+            <div class="overall-title">Overall Insight</div>
+            <p class="overall-text"><strong>${escapeHtml(bufPhrase)}</strong>, while ${escapeHtml(dataPhrase)} and ${escapeHtml(qualPhrase)}. ${escapeHtml(tradeoffPhrase)}</p>
+        </div>
     `;
 }
 
@@ -945,6 +1067,7 @@ async function run(userTriggered = false) {
     if (skeleton) skeleton.hidden = false;
 
     setBadge("running", "Running Simulation…");
+    setAnalysisStatus("Analyzing…", false);
     byId("status").textContent = "Running Baseline and Candidate replay…";
 
     try {
@@ -998,6 +1121,10 @@ async function run(userTriggered = false) {
         }
         byId("status").textContent = "Replay unavailable. " + error.message;
         setBadge("error", "Simulation Error");
+        setAnalysisStatus("Unavailable", true);
+        if (byId("analysis-content")) {
+            byId("analysis-content").innerHTML = `<div class="analysis-empty">${escapeHtml(error.message)}</div>`;
+        }
         showToast("error", "Replay failed", error.message);
     } finally {
         if (button) button.disabled = false;
