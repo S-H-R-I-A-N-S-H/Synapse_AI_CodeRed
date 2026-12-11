@@ -1,7 +1,9 @@
 import { LEVELS, SECONDS, adaptive, baseline } from "../engine/policy.js";
-import { computePlaybackStats, formatCompareCsv, samplePlaybackAt } from "../engine/score.js";
+import { LAVA_MODES, SEGMENT_SIZES_MB, createLavaController, explainStep } from "../engine/lava.js";
+import { computePlaybackStats, formatCompareCsv, roundHalfToEven, samplePlaybackAt } from "../engine/score.js";
 import {
   DEVICE_PROFILES,
+  MAX_BUFFER,
   buildCompareMatrix,
   parseClips,
   parseQualityTableCsv,
@@ -12,7 +14,7 @@ import { createTrace, parseTrace } from "../engine/trace.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const BUNDLED_TRACES = ["mobile", "home", "evening"];
-const STORAGE_KEY = "smartStreamingSim.selection";
+const STORAGE_KEY = "smartStreamingSim.lavaSelection.v1";
 const PREVIEW_GRID_BY_LEVEL = [
   [20, 11],
   [36, 20],
@@ -21,10 +23,57 @@ const PREVIEW_GRID_BY_LEVEL = [
   [320, 180],
 ];
 
+const COLOR_A = "#fb7185"; // Reference (Policy A) - Coral Rose
+const COLOR_B = "#22d3ee"; // LAVA / Candidate (Policy B) - Electric Cyan
+const COLOR_NET = "#94a3b8";
+const COLOR_STALL = "#ef4444";
+
 const POLICIES = new Map([
-  ["baseline", { id: "baseline", label: "Baseline (75%)", short: "Baseline", fn: baseline }],
-  ["adaptive", { id: "adaptive", label: "Adaptive (Harmonic)", short: "Adaptive", fn: adaptive }],
+  ["baseline", { id: "baseline", label: "Baseline (75%)", short: "Baseline", isLava: false, lavaMode: null, fn: baseline }],
+  ["adaptive", { id: "adaptive", label: "Adaptive (Harmonic)", short: "Adaptive", isLava: false, lavaMode: null, fn: adaptive }],
+  ["lava_balanced", { id: "lava_balanced", label: "LAVA · Balanced", short: "LAVA Balanced", isLava: true, lavaMode: "balanced" }],
+  ["lava_live", { id: "lava_live", label: "LAVA · Live", short: "LAVA Live", isLava: true, lavaMode: "live" }],
+  ["lava_saver", { id: "lava_saver", label: "LAVA · Saver", short: "LAVA Saver", isLava: true, lavaMode: "saver" }],
 ]);
+
+const DEMO_PRESETS = {
+  mobile_cliff: {
+    label: "Mobile Cliff",
+    clip: "animation",
+    trace: "mobile",
+    policyA: "baseline",
+    policyB: "lava_balanced",
+    device: "tv",
+    dataCapMb: "",
+  },
+  data_cap: {
+    label: "80 MB Budget Cap",
+    clip: "football",
+    trace: "home",
+    policyA: "baseline",
+    policyB: "lava_balanced",
+    device: "tv",
+    dataCapMb: "80",
+  },
+  live_sports: {
+    label: "Live Sports Low-Stall",
+    clip: "football",
+    trace: "mobile",
+    policyA: "baseline",
+    policyB: "lava_live",
+    device: "tv",
+    dataCapMb: "",
+  },
+  saver_mode: {
+    label: "Data Saver",
+    clip: "news",
+    trace: "evening",
+    policyA: "baseline",
+    policyB: "lava_saver",
+    device: "tv",
+    dataCapMb: "",
+  },
+};
 
 const byId = (id) => document.getElementById(id);
 const prefersReducedMotion = () =>
@@ -38,6 +87,9 @@ const traceSelect = byId("trace-select");
 const policyASelect = byId("policy-a-select");
 const policyBSelect = byId("policy-b-select");
 const deviceSelect = byId("device-select");
+const dataCapInput = byId("data-cap-input");
+const capChips = [...document.querySelectorAll(".cap-chip")];
+const presetButtons = [...document.querySelectorAll(".preset-pill")];
 const clipPills = byId("clip-pills");
 const policyAPills = byId("policy-a-pills");
 const policyBPills = byId("policy-b-pills");
@@ -59,6 +111,26 @@ const statusEl = byId("status");
 const emptyStateEl = byId("empty-state");
 const emptyMessageEl = byId("empty-message");
 const resultsEl = byId("results");
+
+// Top Scoreboard & Telemetry
+const healthPill = byId("health-pill");
+const qualitySourceBadge = byId("quality-source-badge");
+const deviceBadge = byId("device-badge");
+const summaryLabelA = byId("summary-label-a");
+const summaryLabelB = byId("summary-label-b");
+const capActiveBadge = byId("cap-active-badge");
+const summaryCards = byId("summary-cards");
+const summaryBody = byId("summary-body");
+const colAHeader = byId("col-a");
+const colBHeader = byId("col-b");
+const teleSeg = byId("tele-seg");
+const teleComplexity = byId("tele-complexity");
+const teleCsafe = byId("tele-csafe");
+const teleCv = byId("tele-cv");
+const teleLambda = byId("tele-lambda");
+const teleBudget = byId("tele-budget");
+const teleBuffers = byId("tele-buffers");
+const teleStalls = byId("tele-stalls");
 
 // Preview & tanks
 const modeWipeBtn = byId("mode-wipe-btn");
@@ -87,19 +159,18 @@ const playBtn = byId("play-btn");
 const pauseBtn = byId("pause-btn");
 const prevEventBtn = byId("prev-event-btn");
 const nextEventBtn = byId("next-event-btn");
+const jumpDiffBtn = byId("jump-diff-btn");
 const speedButtons = [...document.querySelectorAll(".btn-speed")];
-const slider = byId("time-slider");
+const timeSlider = byId("time-slider");
 const readoutTime = byId("readout-time");
 const readoutNet = byId("readout-net");
 const readoutA = byId("readout-a");
 const readoutB = byId("readout-b");
-
-const brushModeBtn = byId("brush-mode-btn");
 const legendA = byId("legend-a");
 const legendB = byId("legend-b");
+const brushModeBtn = byId("brush-mode-btn");
 const chartFrame = byId("chart-frame");
 const timelineCanvas = byId("timeline-canvas");
-const timelineCtx = timelineCanvas.getContext("2d");
 const timelineSvg = byId("timeline-svg");
 const svgCurves = byId("svg-curves");
 const svgPins = byId("svg-pins");
@@ -107,194 +178,271 @@ const svgBrush = byId("svg-brush");
 const svgPlayhead = byId("svg-playhead");
 const timelineTooltip = byId("timeline-tooltip");
 
-// Summary & scatter
-const qualitySourceBadge = byId("quality-source-badge");
-const deviceBadge = byId("device-badge");
-const summaryLabelA = byId("summary-label-a");
-const summaryLabelB = byId("summary-label-b");
-const summaryCardsEl = byId("summary-cards");
-const colAHeader = byId("col-a");
-const colBHeader = byId("col-b");
-const summaryBody = byId("summary-body");
+// LAVA Brain & Explainer
+const prevSegBtn = byId("prev-seg-btn");
+const nextSegBtn = byId("next-seg-btn");
+const brainSegLabel = byId("brain-seg-label");
+const flowBwVal = byId("flow-bw-val");
+const flowBwMeta = byId("flow-bw-meta");
+const flowUtilVal = byId("flow-util-val");
+const flowUtilMeta = byId("flow-util-meta");
+const flowCostVal = byId("flow-cost-val");
+const flowCostMeta = byId("flow-cost-meta");
+const flowDecVal = byId("flow-dec-val");
+const flowReasonBadge = byId("flow-reason-badge");
+const explainerText = byId("explainer-text");
+const rungScoresRow = byId("rung-scores-row");
+const explainerCounterfactual = byId("explainer-counterfactual");
+const analysisContent = byId("analysis-content");
+
+// Scatter & Benchmark Matrix
 const scatterToggleBtn = byId("scatter-toggle-btn");
 const scatterPanel = byId("scatter-panel");
 const scatterSvg = byId("scatter-svg");
 const scatterReadout = byId("scatter-readout");
-
-// Compare matrix
 const compareSubtitle = byId("compare-subtitle");
-const filterPolicyEl = byId("filter-policy");
-const filterClipEl = byId("filter-clip");
-const filterTraceEl = byId("filter-trace");
+const filterPolicyGroup = byId("filter-policy");
+const filterClipGroup = byId("filter-clip");
+const filterTraceGroup = byId("filter-trace");
 const compareBody = byId("compare-body");
 const sortButtons = [...document.querySelectorAll(".sort-btn")];
 const exportCsvBtn = byId("export-csv-btn");
 
-let clips = {};
-const traces = new Map();
-const paintedBaseMap = new Map();
-let uploadedTraceCount = 0;
-let importedQualityTable = null;
-let importedQualityFilename = "";
-let compareRows = [];
-let matrixFilters = { policy: "all", clip: "all", trace: "all" };
-let matrixSort = { key: "quality", dir: "desc" };
+const state = {
+  clips: {},
+  traces: new Map(),
+  customTraceName: null,
+  qualityTable: null,
+  qualityTableName: "",
+  dropOverride: null,
+  dropRange: null,
+  brushMode: false,
+  brushDragStartX: null,
+  isDirty: false,
+  previewMode: "wipe",
+  playing: false,
+  speed: 1,
+  cursorS: 0,
+  durationS: 0,
+  rafId: null,
+  lastFrameMs: 0,
+  wavePhase: 0,
+  timelineLayout: null,
+  compareRows: [],
+  matrixFilters: { policy: "all", clip: "all", trace: "all" },
+  matrixSort: { key: "policyId", dir: "asc" },
+  lastRun: null,
+  animateCurves: false,
+};
 
-let currentView = null;
-let timelineLayout = null;
-let cursorS = 0;
-let playbackSpeed = 1;
-let isPlaying = false;
-let rafId = null;
-let lastFrameMs = null;
-let odometerRafId = null;
-let isPaintMode = false;
-let dragKind = null; // "scrub" | "paint"
-let paintStartT = 0;
-let paintEndT = 0;
-
-function svgEl(tag, attrs = {}) {
-  const node = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    node.setAttribute(k, String(v));
+function createSvgEl(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    el.setAttribute(key, String(value));
   }
-  return node;
-}
-
-function minInSeries(values, ceil, mapFn = (v) => v) {
-  let min = ceil;
-  for (let i = 0; i < values.length; i += 1) {
-    const val = mapFn(values[i]);
-    if (Number.isFinite(val) && val < min) {
-      min = val;
-    }
-  }
-  return min;
-}
-
-function maxInSeries(values, floor, mapFn = (v) => v) {
-  let max = floor;
-  for (let i = 0; i < values.length; i += 1) {
-    const val = mapFn(values[i]);
-    if (Number.isFinite(val) && val > max) {
-      max = val;
-    }
-  }
-  return max;
-}
-
-function formatSigned(value, decimals, suffix = "") {
-  const rounded = value.toFixed(decimals);
-  const prefix = value > 0 ? "+" : "";
-  return `${prefix}${rounded}${suffix}`;
+  return el;
 }
 
 function setStatus(message, isError = false) {
   statusEl.textContent = message;
-  statusEl.classList.toggle("error", isError);
-}
-
-function setUploadStatus(message, isError = false) {
-  uploadStatus.textContent = message;
-  uploadStatus.classList.toggle("error", isError);
-}
-
-function setVmafStatus(message, isError = false) {
-  vmafStatus.textContent = message;
-  vmafStatus.classList.toggle("error", isError);
-}
-
-function setRunDirty(dirty) {
-  runBtn.classList.toggle("is-dirty", dirty);
+  statusEl.classList.toggle("is-error", isError);
 }
 
 function showEmptyState(message) {
   stopPlayback();
-  currentView = null;
   resultsEl.hidden = true;
   emptyStateEl.hidden = false;
   emptyMessageEl.textContent = message;
 }
 
-async function fetchText(relativeUrl) {
-  const response = await fetch(relativeUrl);
-  if (!response.ok) {
-    throw new Error(`Failed to load ${relativeUrl} (HTTP ${response.status}).`);
+function hideEmptyState() {
+  emptyStateEl.hidden = true;
+  resultsEl.hidden = false;
+}
+
+function markDirty(dirty = true) {
+  state.isDirty = dirty;
+  runBtn.classList.toggle("is-dirty", dirty);
+}
+
+function getParsedDataCapMb() {
+  const raw = String(dataCapInput.value ?? "").trim();
+  if (!raw) return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return num;
+}
+
+function syncCapChipStates() {
+  const val = String(dataCapInput.value ?? "").trim();
+  for (const btn of capChips) {
+    const match = (btn.dataset.cap ?? "") === val;
+    btn.classList.toggle("is-active", match);
+    btn.setAttribute("aria-pressed", String(match));
   }
-  return response.text();
+}
+
+function syncPresetStates() {
+  const curCap = String(dataCapInput.value ?? "").trim();
+  for (const btn of presetButtons) {
+    const preset = DEMO_PRESETS[btn.dataset.preset];
+    if (!preset) continue;
+    const active =
+      clipSelect.value === preset.clip &&
+      traceSelect.value === preset.trace &&
+      policyASelect.value === preset.policyA &&
+      policyBSelect.value === preset.policyB &&
+      deviceSelect.value === preset.device &&
+      curCap === preset.dataCapMb;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+}
+
+function getEffectiveTrace() {
+  const baseName = traceSelect.value;
+  const baseTrace = state.traces.get(baseName);
+  if (!baseTrace) return null;
+  if (state.dropOverride && state.dropOverride.baseName === baseName) {
+    return state.dropOverride.trace;
+  }
+  return baseTrace;
+}
+
+function computeDropModifiedTrace(baseTrace, startS, endS, targetKbps = 420) {
+  const lo = Math.max(0, Math.min(startS, endS));
+  const hi = Math.max(lo + 2, Math.max(startS, endS));
+  const points = new Map();
+
+  for (let i = 0; i < baseTrace.times.length; i += 1) {
+    const t = baseTrace.times[i];
+    const r = baseTrace.rates[i];
+    if (t >= lo && t < hi) {
+      points.set(t, Math.min(r, targetKbps));
+    } else {
+      points.set(t, r);
+    }
+  }
+  if (!points.has(lo)) {
+    points.set(lo, Math.min(baseTrace.rateAt(lo), targetKbps));
+  }
+  if (!points.has(hi)) {
+    points.set(hi, baseTrace.rateAt(hi));
+  }
+
+  const sortedTimes = [...points.keys()].sort((a, b) => a - b);
+  return createTrace(
+    sortedTimes,
+    sortedTimes.map((t) => points.get(t))
+  );
+}
+
+function applyTunnelDrop(startS, endS) {
+  const baseName = traceSelect.value;
+  const baseTrace = state.traces.get(baseName);
+  if (!baseTrace) return;
+  const lo = Math.max(0, roundHalfToEven(Math.min(startS, endS), 1));
+  const hi = Math.max(lo + 4, roundHalfToEven(Math.max(startS, endS), 1));
+  state.dropOverride = {
+    baseName,
+    trace: computeDropModifiedTrace(baseTrace, lo, hi, 420),
+  };
+  state.dropRange = { startS: lo, endS: hi };
+  clearDropBtn.hidden = false;
+  injectDropBtn.setAttribute("aria-pressed", "true");
+  setStatus(`Injected 420 kbps tunnel drop (${lo.toFixed(0)}s – ${hi.toFixed(0)}s) into '${baseName}'.`);
+  renderTraceCards();
+  runSimulation(true);
+}
+
+function clearTunnelDrop() {
+  state.dropOverride = null;
+  state.dropRange = null;
+  clearDropBtn.hidden = true;
+  injectDropBtn.setAttribute("aria-pressed", "false");
+  renderTraceCards();
+}
+
+function saveSelection() {
+  const payload = {
+    clip: clipSelect.value,
+    trace: traceSelect.value,
+    policyA: policyASelect.value,
+    policyB: policyBSelect.value,
+    device: deviceSelect.value,
+    dataCapMb: String(dataCapInput.value ?? "").trim(),
+  };
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      chrome.storage.local.set({ [STORAGE_KEY]: payload });
+    } else if (typeof localStorage !== "undefined") {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    }
+  } catch {
+    // Ignore optional persistence errors.
+  }
 }
 
 async function loadSavedSelection() {
-  if (typeof chrome === "undefined" || !chrome.storage?.local) return null;
   try {
-    const stored = await chrome.storage.local.get(STORAGE_KEY);
-    return stored?.[STORAGE_KEY] ?? null;
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      return await new Promise((resolve) => {
+        chrome.storage.local.get([STORAGE_KEY], (res) => resolve(res?.[STORAGE_KEY] ?? null));
+      });
+    }
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    }
   } catch {
     return null;
   }
+  return null;
 }
 
-async function saveSelection(selection) {
-  if (typeof chrome === "undefined" || !chrome.storage?.local) return;
-  try {
-    await chrome.storage.local.set({ [STORAGE_KEY]: selection });
-  } catch {
-    // Ignore storage persistence errors.
-  }
-}
-
-function populateSelect(select, items, defaultValue) {
-  select.replaceChildren(...items.map(({ value, label }) => new Option(label, value)));
-  if (items.some((item) => item.value === defaultValue)) {
-    select.value = defaultValue;
-  }
-}
-
-function renderPillGroup(container, select, items) {
-  const nodes = items.map(({ value, label }) => {
+function renderPillGroup(container, options, currentValue, activeClass, onPick) {
+  container.replaceChildren();
+  for (const opt of options) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "pill-btn";
-    btn.dataset.value = value;
-    btn.textContent = label;
-    btn.setAttribute("aria-pressed", String(select.value === value));
-    btn.addEventListener("click", () => {
-      if (select.value === value) return;
-      select.value = value;
-      select.dispatchEvent(new Event("change"));
-    });
-    return btn;
+    btn.className = "pill";
+    if (opt.value === currentValue) {
+      btn.classList.add("is-active");
+      if (activeClass) btn.classList.add(activeClass);
+    }
+    btn.textContent = opt.label;
+    btn.setAttribute("aria-pressed", String(opt.value === currentValue));
+    btn.addEventListener("click", () => onPick(opt.value));
+    container.appendChild(btn);
+  }
+}
+
+function buildTraceSparkline(trace, isActive) {
+  const svg = createSvgEl("svg", {
+    class: "trace-sparkline",
+    viewBox: "0 0 120 28",
+    preserveAspectRatio: "none",
+    "aria-hidden": "true",
   });
-  container.replaceChildren(...nodes);
-}
-
-function syncPillSelection(container, activeValue) {
-  for (const btn of container.querySelectorAll(".pill-btn")) {
-    btn.setAttribute("aria-pressed", String(btn.dataset.value === activeValue));
+  const totalT = Math.max(40, trace.times[trace.times.length - 1] + 20);
+  const sampleCount = 30;
+  const rates = [];
+  for (let i = 0; i <= sampleCount; i += 1) {
+    rates.push(trace.rateAt((i / sampleCount) * totalT));
   }
-}
-
-function buildSparklineSvg(trace) {
-  const svg = svgEl("svg", { class: "sparkline-svg", viewBox: "0 0 140 28", "aria-hidden": "true" });
-  const maxRate = maxInSeries(trace.rates, 1);
-  const maxTime = Math.max(trace.times[trace.times.length - 1] || 1, 10);
-  const span = maxTime * 1.1;
-  const pts = [];
-  for (let i = 0; i < trace.times.length; i += 1) {
-    const t0 = trace.times[i];
-    const t1 = i + 1 < trace.times.length ? trace.times[i + 1] : span;
-    const r = trace.rates[i];
-    const x0 = ((t0 / span) * 140).toFixed(1);
-    const x1 = ((Math.min(span, t1) / span) * 140).toFixed(1);
-    const y = (26 - (r / maxRate) * 22).toFixed(1);
-    pts.push(`${pts.length === 0 ? "M" : "L"}${x0},${y}`, `L${x1},${y}`);
+  const maxR = Math.max(1000, ...rates);
+  let pts = "";
+  for (let i = 0; i < rates.length; i += 1) {
+    const x = (i / (rates.length - 1)) * 120;
+    const y = 26 - (rates[i] / maxR) * 22;
+    pts += `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)} `;
   }
-  svg.append(
-    svgEl("path", {
-      d: pts.join(" "),
+  svg.appendChild(
+    createSvgEl("path", {
+      d: pts.trim(),
       fill: "none",
-      stroke: "#fbbf24",
-      "stroke-width": "1.75",
+      stroke: isActive ? COLOR_B : "#64748b",
+      "stroke-width": isActive ? "2" : "1.5",
       "stroke-linejoin": "round",
     })
   );
@@ -302,1474 +450,1716 @@ function buildSparklineSvg(trace) {
 }
 
 function renderTraceCards() {
-  const cards = [];
-  for (const [key, trace] of traces.entries()) {
-    const minRate = minInSeries(trace.rates, Infinity);
-    const maxRate = maxInSeries(trace.rates, 0);
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "trace-card";
-    btn.dataset.value = key;
-    btn.setAttribute("aria-pressed", String(traceSelect.value === key));
+  traceCards.replaceChildren();
+  for (const [name, baseTrace] of state.traces.entries()) {
+    const active = traceSelect.value === name;
+    const trace = active && state.dropOverride?.baseName === name ? state.dropOverride.trace : baseTrace;
+    const rates = trace.rates;
+    const minKbps = Math.min(...rates);
+    const maxKbps = Math.max(...rates);
+
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "trace-card";
+    if (active) card.classList.add("is-active");
+    card.setAttribute("aria-pressed", String(active));
 
     const head = document.createElement("div");
     head.className = "trace-card-head";
-    const nameEl = document.createElement("span");
-    const opt = [...traceSelect.options].find((o) => o.value === key);
-    nameEl.textContent = opt ? opt.textContent : key;
-    const rangeEl = document.createElement("span");
-    rangeEl.className = "trace-card-range";
-    rangeEl.textContent = `${Math.round(minRate)}–${Math.round(maxRate)}k`;
-    head.append(nameEl, rangeEl);
+    const title = document.createElement("span");
+    title.textContent = active && state.dropOverride ? `${name} (drop)` : name;
+    const stats = document.createElement("span");
+    stats.className = "trace-card-stats";
+    stats.textContent = `${Math.round(minKbps)}–${Math.round(maxKbps)} kbps`;
+    head.append(title, stats);
 
-    btn.append(head, buildSparklineSvg(trace));
-    btn.addEventListener("click", () => {
-      if (traceSelect.value === key) return;
-      traceSelect.value = key;
+    card.append(head, buildTraceSparkline(trace, active));
+    card.addEventListener("click", () => {
+      traceSelect.value = name;
       traceSelect.dispatchEvent(new Event("change"));
     });
-    cards.push(btn);
+    traceCards.appendChild(card);
   }
-  traceCards.replaceChildren(...cards);
 }
 
-function syncAllControlUis() {
-  syncPillSelection(clipPills, clipSelect.value);
-  syncPillSelection(policyAPills, policyASelect.value);
-  syncPillSelection(policyBPills, policyBSelect.value);
-  syncPillSelection(devicePills, deviceSelect.value);
-  for (const card of traceCards.querySelectorAll(".trace-card")) {
-    card.setAttribute("aria-pressed", String(card.dataset.value === traceSelect.value));
-  }
-  const hasPainted = traceSelect.value.startsWith("painted:");
-  clearDropBtn.hidden = !hasPainted;
+function syncControlsUI() {
+  const clipOpts = Object.keys(state.clips).map((name) => ({ value: name, label: name }));
+  const polOpts = [...POLICIES.values()].map((p) => ({ value: p.id, label: p.short }));
+  const devOpts = Object.values(DEVICE_PROFILES).map((d) => ({ value: d.id, label: d.label }));
+
+  renderPillGroup(clipPills, clipOpts, clipSelect.value, "", (val) => {
+    clipSelect.value = val;
+    clipSelect.dispatchEvent(new Event("change"));
+  });
+  renderPillGroup(policyAPills, polOpts, policyASelect.value, "is-active-a", (val) => {
+    policyASelect.value = val;
+    policyASelect.dispatchEvent(new Event("change"));
+  });
+  renderPillGroup(policyBPills, polOpts, policyBSelect.value, "", (val) => {
+    policyBSelect.value = val;
+    policyBSelect.dispatchEvent(new Event("change"));
+  });
+  renderPillGroup(devicePills, devOpts, deviceSelect.value, "", (val) => {
+    deviceSelect.value = val;
+    deviceSelect.dispatchEvent(new Event("change"));
+  });
+
+  syncCapChipStates();
+  syncPresetStates();
+  renderTraceCards();
 }
 
-function injectBandwidthDrop(baseTrace, startS, endS, dropKbps = 300) {
-  const s = Math.max(0.5, Number(startS.toFixed(1)));
-  const e = Math.max(s + 1, Number(endS.toFixed(1)));
-  const rows = [];
-  for (let i = 0; i < baseTrace.times.length; i += 1) {
-    const t = baseTrace.times[i];
-    if (t < s || t > e) {
-      rows.push([t, baseTrace.rates[i]]);
+function populateSelects() {
+  clipSelect.replaceChildren();
+  for (const name of Object.keys(state.clips)) {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = `${name} (${state.clips[name].segments.length} segs)`;
+    clipSelect.appendChild(opt);
+  }
+
+  traceSelect.replaceChildren();
+  for (const name of state.traces.keys()) {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    traceSelect.appendChild(opt);
+  }
+
+  for (const select of [policyASelect, policyBSelect]) {
+    select.replaceChildren();
+    for (const policy of POLICIES.values()) {
+      const opt = document.createElement("option");
+      opt.value = policy.id;
+      opt.textContent = policy.label;
+      select.appendChild(opt);
     }
   }
-  rows.push([s, dropKbps]);
-  rows.push([e, baseTrace.rateAt(e)]);
-  rows.sort((a, b) => a[0] - b[0]);
-  // Deduplicate exact timestamps safely (keeping strictly increasing times).
-  const clean = [];
-  for (const [t, r] of rows) {
-    if (clean.length > 0 && clean[clean.length - 1][0] === t) {
-      clean[clean.length - 1][1] = r;
-    } else {
-      clean.push([t, r]);
-    }
+
+  deviceSelect.replaceChildren();
+  for (const profile of Object.values(DEVICE_PROFILES)) {
+    const opt = document.createElement("option");
+    opt.value = profile.id;
+    opt.textContent = profile.label;
+    deviceSelect.appendChild(opt);
   }
-  if (clean[0][0] !== 0) {
-    clean.unshift([0, baseTrace.rates[0]]);
-  }
-  return createTrace(clean);
 }
 
-function applyPaintedDrop(startS, endS, dropKbps = 300) {
-  const currentKey = traceSelect.value;
-  const baseKey = paintedBaseMap.get(currentKey) ?? currentKey;
-  const baseTrace = traces.get(baseKey);
-  if (!baseTrace) return;
+function instantiatePolicy(policySpec, clip, deviceProfile, dataCapMb) {
+  if (!policySpec.isLava) {
+    return { fn: policySpec.fn, controller: null };
+  }
+  const controller = createLavaController({
+    mode: policySpec.lavaMode,
+    dataCapMb,
+    totalSegments: clip.segments.length,
+    deviceMaxLevel: deviceProfile.maxLevel,
+  });
+  return { fn: controller, controller };
+}
 
-  try {
-    const modified = injectBandwidthDrop(baseTrace, startS, endS, dropKbps);
-    for (const clip of Object.values(clips)) {
-      if (clip.segments.length > 0) {
-        simulate({ clip, trace: modified, policy: baseline });
+function formatNumber(val, decimals = 2) {
+  if (typeof val !== "number" || !Number.isFinite(val)) return "—";
+  return roundHalfToEven(val, decimals).toFixed(decimals);
+}
+
+function formatDelta(val, decimals = 2, suffix = "") {
+  if (typeof val !== "number" || !Number.isFinite(val)) return "—";
+  const rounded = roundHalfToEven(val, decimals);
+  const sign = rounded > 0 ? "+" : "";
+  return `${sign}${rounded.toFixed(decimals)}${suffix}`;
+}
+
+function classifyDelta(delta, higherIsBetter) {
+  if (Math.abs(delta) < 1e-6) return "delta-neutral";
+  const good = higherIsBetter ? delta > 0 : delta < 0;
+  return good ? "delta-good" : "delta-bad";
+}
+
+function renderSummaryCards(metrics) {
+  summaryCards.replaceChildren();
+  const specs = [
+    {
+      label: `Mean Quality (${metrics.qualitySource})`,
+      a: metrics.sumA.quality,
+      b: metrics.sumB.quality,
+      dec: 2,
+      unit: "",
+      higherBetter: true,
+    },
+    {
+      label: "Data Used",
+      a: metrics.sumA.transferred_mb,
+      b: metrics.sumB.transferred_mb,
+      dec: 2,
+      unit: " MB",
+      higherBetter: false,
+    },
+    {
+      label: "Quality / MB",
+      a: metrics.sumA.quality_per_mb,
+      b: metrics.sumB.quality_per_mb,
+      dec: 3,
+      unit: "",
+      higherBetter: true,
+    },
+    {
+      label: "Startup Delay",
+      a: metrics.sumA.startup_s,
+      b: metrics.sumB.startup_s,
+      dec: 2,
+      unit: " s",
+      higherBetter: false,
+    },
+    {
+      label: "Stall Count",
+      a: metrics.statsA.stall_count,
+      b: metrics.statsB.stall_count,
+      dec: 0,
+      unit: "",
+      higherBetter: false,
+    },
+    {
+      label: "Total Stall Time",
+      a: metrics.statsA.total_stall_s,
+      b: metrics.statsB.total_stall_s,
+      dec: 2,
+      unit: " s",
+      higherBetter: false,
+    },
+    {
+      label: "Quality Switches",
+      a: metrics.statsA.quality_switches,
+      b: metrics.statsB.quality_switches,
+      dec: 0,
+      unit: "",
+      higherBetter: false,
+    },
+  ];
+
+  for (const spec of specs) {
+    const card = document.createElement("article");
+    card.className = "kpi-card";
+
+    const top = document.createElement("div");
+    top.className = "kpi-top";
+    const lbl = document.createElement("span");
+    lbl.className = "kpi-label";
+    lbl.textContent = spec.label;
+
+    const deltaVal = spec.b - spec.a;
+    const pill = document.createElement("span");
+    pill.className = `delta-pill ${classifyDelta(deltaVal, spec.higherBetter)}`;
+    pill.textContent = formatDelta(deltaVal, spec.dec, spec.unit);
+    top.append(lbl, pill);
+
+    const vals = document.createElement("div");
+    vals.className = "kpi-values";
+    const valA = document.createElement("span");
+    valA.className = "kpi-val-a col-a";
+    valA.textContent = `A ${formatNumber(spec.a, spec.dec)}${spec.unit}`;
+    const valB = document.createElement("span");
+    valB.className = "kpi-val-b col-b";
+    valB.textContent = `B ${formatNumber(spec.b, spec.dec)}${spec.unit}`;
+    vals.append(valA, valB);
+
+    const maxVal = Math.max(1e-6, Math.abs(spec.a), Math.abs(spec.b));
+    const bars = document.createElement("div");
+    bars.className = "kpi-bars";
+    for (const [val, cls] of [
+      [spec.a, "kpi-bar-fill-a"],
+      [spec.b, "kpi-bar-fill-b"],
+    ]) {
+      const track = document.createElement("div");
+      track.className = "kpi-bar-track";
+      const fill = document.createElement("div");
+      fill.className = cls;
+      fill.style.width = `${Math.min(100, Math.max(4, (Math.abs(val) / maxVal) * 100)).toFixed(1)}%`;
+      track.appendChild(fill);
+      bars.appendChild(track);
+    }
+
+    card.append(top, vals, bars);
+    summaryCards.appendChild(card);
+  }
+}
+
+function renderSummaryTable(metrics) {
+  summaryBody.replaceChildren();
+  const rows = [
+    ["Data used (MB)", formatNumber(metrics.sumA.transferred_mb, 2), formatNumber(metrics.sumB.transferred_mb, 2), formatDelta(metrics.sumB.transferred_mb - metrics.sumA.transferred_mb, 2, " MB")],
+    [`Mean quality (${metrics.qualitySource})`, formatNumber(metrics.sumA.quality, 2), formatNumber(metrics.sumB.quality, 2), formatDelta(metrics.sumB.quality - metrics.sumA.quality, 2)],
+    ["Quality / MB", formatNumber(metrics.sumA.quality_per_mb, 3), formatNumber(metrics.sumB.quality_per_mb, 3), formatDelta(metrics.sumB.quality_per_mb - metrics.sumA.quality_per_mb, 3)],
+    ["Startup delay (s)", formatNumber(metrics.sumA.startup_s, 2), formatNumber(metrics.sumB.startup_s, 2), formatDelta(metrics.sumB.startup_s - metrics.sumA.startup_s, 2, " s")],
+    ["Stall count", String(metrics.statsA.stall_count), String(metrics.statsB.stall_count), formatDelta(metrics.statsB.stall_count - metrics.statsA.stall_count, 0)],
+    ["Total stall time (s)", formatNumber(metrics.statsA.total_stall_s, 2), formatNumber(metrics.statsB.total_stall_s, 2), formatDelta(metrics.statsB.total_stall_s - metrics.statsA.total_stall_s, 2, " s")],
+    ["Rebuffer ratio", `${formatNumber(metrics.sumA.rebuffer_ratio * 100, 2)}%`, `${formatNumber(metrics.sumB.rebuffer_ratio * 100, 2)}%`, `${formatDelta((metrics.sumB.rebuffer_ratio - metrics.sumA.rebuffer_ratio) * 100, 2)}%`],
+    ["Quality switches", String(metrics.statsA.quality_switches), String(metrics.statsB.quality_switches), formatDelta(metrics.statsB.quality_switches - metrics.statsA.quality_switches, 0)],
+  ];
+
+  for (const [label, vA, vB, vDelta] of rows) {
+    const tr = document.createElement("tr");
+    const tdL = document.createElement("th");
+    tdL.scope = "row";
+    tdL.textContent = label;
+    const tdA = document.createElement("td");
+    tdA.className = "col-a";
+    tdA.textContent = vA;
+    const tdB = document.createElement("td");
+    tdB.className = "col-b";
+    tdB.textContent = vB;
+    const tdD = document.createElement("td");
+    tdD.textContent = vDelta;
+    tr.append(tdL, tdA, tdB, tdD);
+    summaryBody.appendChild(tr);
+  }
+}
+
+function renderScatterPlot(run) {
+  scatterSvg.replaceChildren();
+  const W = 640;
+  const H = 240;
+  const padL = 56;
+  const padR = 24;
+  const padT = 22;
+  const padB = 38;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const matrixSubset = state.compareRows.filter((r) => r.clip === run.clip.name && r.trace === run.traceName);
+  const allPoints = matrixSubset.map((r) => ({
+    label: `${r.policyLabel} (${r.clip}/${r.trace})`,
+    x: r.transferredMb,
+    y: r.quality,
+    color: r.policyId === run.policyB.id ? COLOR_B : r.policyId === run.policyA.id ? COLOR_A : "#64748b",
+    radius: r.policyId === run.policyA.id || r.policyId === run.policyB.id ? 6.5 : 4.5,
+  }));
+
+  allPoints.push({
+    label: `Run B: ${run.policyB.short}`,
+    x: run.runB.summary.transferred_mb,
+    y: run.runB.summary.quality,
+    color: COLOR_B,
+    radius: 7.5,
+  });
+
+  const maxX = Math.max(50, ...allPoints.map((p) => p.x)) * 1.1;
+  const minY = Math.max(0, Math.min(...allPoints.map((p) => p.y)) - 8);
+  const maxY = Math.min(100, Math.max(85, ...allPoints.map((p) => p.y)) + 5);
+  const mapX = (x) => padL + (x / maxX) * plotW;
+  const mapY = (y) => padT + plotH - ((y - minY) / Math.max(1, maxY - minY)) * plotH;
+
+  scatterSvg.appendChild(
+    createSvgEl("rect", { x: padL, y: padT, width: plotW, height: plotH, fill: "rgba(15,23,42,0.5)", stroke: "rgba(148,163,184,0.22)" })
+  );
+
+  for (let t = 0; t <= 4; t += 1) {
+    const yVal = minY + ((maxY - minY) * t) / 4;
+    const y = mapY(yVal);
+    scatterSvg.appendChild(createSvgEl("line", { x1: padL, x2: padL + plotW, y1: y, y2: y, stroke: "rgba(148,163,184,0.12)" }));
+    const label = createSvgEl("text", { x: padL - 8, y: y + 4, "text-anchor": "end", fill: "#94a3b8", "font-size": 10 });
+    label.textContent = yVal.toFixed(0);
+    scatterSvg.appendChild(label);
+  }
+
+  const xLabel = createSvgEl("text", { x: padL + plotW / 2, y: H - 8, "text-anchor": "middle", fill: "#cbd5e1", "font-size": 11 });
+  xLabel.textContent = `Data Used (MB) · max ${Math.round(maxX)} MB`;
+  const yLabel = createSvgEl("text", { x: 16, y: padT + plotH / 2, "text-anchor": "middle", fill: "#cbd5e1", "font-size": 11, transform: `rotate(-90 16 ${padT + plotH / 2})` });
+  yLabel.textContent = "Mean Quality";
+  scatterSvg.append(xLabel, yLabel);
+
+  for (const p of allPoints) {
+    const c = createSvgEl("circle", {
+      cx: mapX(p.x).toFixed(1),
+      cy: mapY(p.y).toFixed(1),
+      r: p.radius,
+      fill: p.color,
+      "fill-opacity": 0.88,
+      stroke: "#020617",
+      "stroke-width": 1.5,
+    });
+    c.addEventListener("mouseenter", () => {
+      scatterReadout.textContent = `${p.label}: Quality ${p.y.toFixed(2)}, Data ${p.x.toFixed(2)} MB`;
+    });
+    scatterSvg.appendChild(c);
+  }
+}
+
+function sampleCursor(runObj, trace, cursorS) {
+  const raw = samplePlaybackAt(runObj, cursorS);
+  const step = raw.playingStep ?? raw.activeStep ?? raw.lastStep ?? runObj?.steps?.[0] ?? null;
+  const level = step ? step.level : 0;
+  return {
+    phase: raw.phase,
+    buffer_s: raw.bufferS,
+    in_stall: raw.isStalling,
+    in_startup: raw.phase === "buffering",
+    level,
+    bitrate_kbps: step ? LEVELS[level] : null,
+    quality: step ? step.quality : null,
+    net_kbps: trace ? trace.rateAt(cursorS) : 0,
+  };
+}
+
+function activeSegmentIndexAt(run, cursorS) {
+  const refSteps = run.runB.steps;
+  if (!refSteps.length) return 0;
+  for (let i = 0; i < refSteps.length; i += 1) {
+    if (cursorS <= refSteps[i].finished_at) return i;
+  }
+  return refSteps.length - 1;
+}
+
+function seekToSegment(segIdx) {
+  if (!state.lastRun) return;
+  const run = state.lastRun;
+  const clamped = Math.max(0, Math.min(run.clip.segments.length - 1, segIdx));
+  const step = run.runB.steps[clamped] ?? run.runA.steps[clamped];
+  if (step) {
+    stopPlayback();
+    updateCursor(Math.min(state.durationS, step.started_at + 0.05));
+  }
+}
+
+function updateLavaBrainUI(run, sampleA, sampleB) {
+  const segIdx = activeSegmentIndexAt(run, state.cursorS);
+  const segCount = run.clip.segments.length;
+  brainSegLabel.textContent = `Seg ${segIdx + 1} / ${segCount}`;
+
+  // Choose primary LAVA explanation track (prefer Policy B if LAVA, else Policy A)
+  const primaryExps = run.explanationsB ?? run.explanationsA;
+  const primaryHistory = run.lavaCtrlB?.history ?? run.lavaCtrlA?.history ?? null;
+  const activeStep = (run.explanationsB ? run.runB : run.runA).steps[segIdx];
+  const segment = run.clip.segments[segIdx];
+
+  // Telemetry strip always updates
+  const compVal = segment ? segment.complexity : 0;
+  const compLabel = compVal >= 0.65 ? "High Action" : compVal >= 0.35 ? "Moderate Motion" : "Calm Scene";
+  teleSeg.textContent = `Seg ${segIdx + 1} / ${segCount} (${(segIdx * SECONDS).toFixed(0)}s)`;
+  teleComplexity.textContent = `Complexity ${compVal.toFixed(2)} (${compLabel})`;
+  teleBuffers.textContent = `A ${formatNumber(sampleA.buffer_s, 1)}s | B ${formatNumber(sampleB.buffer_s, 1)}s`;
+  teleStalls.textContent = `Stalls: A ${run.statsA.stall_count} | B ${run.statsB.stall_count}`;
+
+  const inStall = sampleA.in_stall || sampleB.in_stall;
+  const inStartup = sampleA.in_startup || sampleB.in_startup;
+  healthPill.className = "health-pill " + (inStall ? "health-stall" : inStartup ? "health-startup" : "health-healthy");
+  healthPill.textContent = inStall ? "REBUFFERING" : inStartup ? "STARTUP BUFFERING" : state.cursorS >= state.durationS - 0.05 ? "COMPLETE" : "STREAM HEALTHY";
+
+  if (!primaryExps || !primaryExps[segIdx] || !primaryHistory?.[segIdx]) {
+    teleCsafe.textContent = `${Math.round(sampleB.net_kbps)} kbps (raw)`;
+    teleCv.textContent = "Select a LAVA policy to view CV";
+    teleLambda.textContent = "N/A";
+    teleBudget.textContent = run.dataCapMb ? `Cap ${run.dataCapMb} MB (LAVA only)` : "Uncapped session";
+
+    flowBwVal.textContent = `${Math.round(sampleB.net_kbps)} kbps`;
+    flowBwMeta.textContent = "Heuristic throughput policy active";
+    flowUtilVal.textContent = `Q ${formatNumber(activeStep?.quality ?? 0, 1)}`;
+    flowUtilMeta.textContent = `Complexity ${compVal.toFixed(2)}`;
+    flowCostVal.textContent = `Buf ${formatNumber(sampleB.buffer_s, 1)} s`;
+    flowCostMeta.textContent = "Non-Lyapunov heuristic policy";
+    flowDecVal.textContent = `${activeStep?.bitrate_kbps ?? LEVELS[activeStep?.level ?? 0]} kbps`;
+    flowReasonBadge.textContent = "HEURISTIC";
+    explainerText.textContent = "Select LAVA · Balanced, LAVA · Live, or LAVA · Saver in Policy A or B to inspect Lyapunov QoE scores, scene complexity weighting, and counterfactual reasons.";
+    rungScoresRow.replaceChildren();
+    explainerCounterfactual.replaceChildren();
+    const cfLbl = document.createElement("span");
+    cfLbl.className = "cf-label";
+    cfLbl.textContent = "Counterfactual Comparison";
+    const cfMsg = document.createElement("p");
+    cfMsg.className = "cf-empty";
+    cfMsg.textContent = "Available whenever LAVA Balanced, Live, or Saver is selected.";
+    explainerCounterfactual.append(cfLbl, cfMsg);
+    return;
+  }
+
+  const exp = primaryExps[segIdx];
+  const rec = primaryHistory[segIdx];
+  const f = exp.factors;
+  const sb = exp.score_breakdown;
+
+  teleCsafe.textContent = `${f.c_safe_kbps.toFixed(0)} kbps`;
+  teleCv.textContent = rec.context.cliff_active ? `CV ${f.cv.toFixed(2)} · CLIFF GUARD` : `CV ${f.cv.toFixed(2)} (${f.mode})`;
+  teleLambda.textContent = `λ = ${f.lam_mb.toFixed(3)}`;
+  if (run.dataCapMb) {
+    const usedSoFar = primaryHistory
+      .slice(0, segIdx + 1)
+      .reduce((acc, h) => acc + SEGMENT_SIZES_MB[h.context.selected_level], 0);
+    const rem = Math.max(0, run.dataCapMb - usedSoFar);
+    teleBudget.textContent = `${usedSoFar.toFixed(1)} / ${run.dataCapMb.toFixed(0)} MB (${rem.toFixed(1)} left)`;
+  } else {
+    teleBudget.textContent = "Uncapped · Base η efficiency active";
+  }
+
+  flowBwVal.textContent = `${f.c_safe_kbps.toFixed(0)} kbps`;
+  flowBwMeta.textContent = rec.context.cliff_active ? `Cliff detected · CV ${f.cv.toFixed(2)}` : `CV ${f.cv.toFixed(2)} stability margin`;
+  flowUtilVal.textContent = `+${sb.utility.toFixed(3)} QoE`;
+  flowUtilMeta.textContent = `Complexity ${f.complexity.toFixed(2)} (${compLabel})`;
+  flowCostVal.textContent = `−${(sb.stall_penalty + sb.data_cost + sb.smoothness_penalty).toFixed(3)}`;
+  flowCostMeta.textContent = `Buf ${f.buffer_s.toFixed(1)}s → ${f.projected_post_dl_buffer_s.toFixed(1)}s · λ ${f.lam_mb.toFixed(2)}`;
+  flowDecVal.textContent = `${exp.selected_bitrate_kbps} kbps`;
+  flowReasonBadge.textContent = exp.reason_code;
+
+  explainerText.textContent = exp.plain_english;
+
+  rungScoresRow.replaceChildren();
+  for (let lvl = 0; lvl < LEVELS.length; lvl += 1) {
+    const scoreObj = rec.context.scores[lvl];
+    const feasible = rec.context.feasible_levels.includes(lvl);
+    const chip = document.createElement("span");
+    chip.className = "rung-chip";
+    if (lvl === exp.selected_level) chip.classList.add("is-winner");
+    if (!feasible) chip.classList.add("is-infeasible");
+    chip.textContent = `${LEVELS[lvl]}k: ${scoreObj.total.toFixed(2)}`;
+    rungScoresRow.appendChild(chip);
+  }
+
+  explainerCounterfactual.replaceChildren();
+  const cfTitle = document.createElement("span");
+  cfTitle.className = "cf-label";
+  cfTitle.textContent = `Net Score Total = ${sb.total.toFixed(3)}`;
+  explainerCounterfactual.appendChild(cfTitle);
+
+  if (!exp.counterfactual) {
+    const p = document.createElement("p");
+    p.className = "cf-empty";
+    p.textContent = "Highest ladder bitrate chosen — no higher counterfactual rung exists.";
+    explainerCounterfactual.appendChild(p);
+  } else {
+    const cf = exp.counterfactual;
+    const summaryLine = document.createElement("p");
+    summaryLine.className = "cf-empty";
+    summaryLine.textContent = `Beat ${cf.vs_bitrate_kbps} kbps by margin ${cf.margin >= 0 ? "+" : ""}${cf.margin.toFixed(3)} (${cf.delta_raw_quality_pts >= 0 ? "+" : ""}${cf.delta_raw_quality_pts.toFixed(1)} raw pts, ${cf.delta_mb >= 0 ? "+" : ""}${cf.delta_mb.toFixed(2)} MB).`;
+    const grid = document.createElement("div");
+    grid.className = "cf-grid";
+    for (const [lbl, val] of [
+      ["Buffer adv", cf.advantage_from_buffer],
+      ["Data adv", cf.advantage_from_data],
+      ["Smooth adv", cf.advantage_from_smoothness],
+      ["Util forgone", -cf.utility_forgone],
+    ]) {
+      const pill = document.createElement("span");
+      pill.className = "cf-pill";
+      pill.textContent = `${lbl}: ${val >= 0 ? "+" : ""}${val.toFixed(3)}`;
+      grid.appendChild(pill);
+    }
+    explainerCounterfactual.append(summaryLine, grid);
+  }
+}
+
+function renderAutomatedInsights(run) {
+  analysisContent.replaceChildren();
+  const qDiff = run.runB.summary.quality - run.runA.summary.quality;
+  const mbA = Math.max(1e-6, run.runA.summary.transferred_mb);
+  const mbSavedPct = ((run.runA.summary.transferred_mb - run.runB.summary.transferred_mb) / mbA) * 100;
+  const stallDiff = run.statsA.total_stall_s - run.statsB.total_stall_s;
+
+  const insights = [
+    {
+      title: "Quality vs. Data Trade-Off",
+      body: `${run.policyB.short} delivered ${qDiff >= 0 ? "+" : ""}${qDiff.toFixed(2)} mean quality while ${mbSavedPct >= 0 ? `saving ${mbSavedPct.toFixed(1)}% data` : `using ${Math.abs(mbSavedPct).toFixed(1)}% more data`} compared to ${run.policyA.short}.`,
+    },
+    {
+      title: "Continuity & Rebuffering",
+      body: `${run.policyB.short} had ${run.statsB.stall_count} stalls (${run.statsB.total_stall_s.toFixed(2)}s) vs. ${run.policyA.short} ${run.statsA.stall_count} stalls (${run.statsA.total_stall_s.toFixed(2)}s) — net ${stallDiff >= 0 ? `${stallDiff.toFixed(2)}s saved` : `${Math.abs(stallDiff).toFixed(2)}s extra stall`}.`,
+    },
+  ];
+
+  for (const ins of insights) {
+    const card = document.createElement("article");
+    card.className = "insight-card";
+    const t = document.createElement("span");
+    t.className = "insight-title";
+    t.textContent = ins.title;
+    const b = document.createElement("p");
+    b.className = "insight-body";
+    b.textContent = ins.body;
+    card.append(t, b);
+    analysisContent.appendChild(card);
+  }
+
+  const primaryExps = run.explanationsB ?? run.explanationsA;
+  const driverCard = document.createElement("article");
+  driverCard.className = "insight-card";
+  const dTitle = document.createElement("span");
+  dTitle.className = "insight-title";
+  dTitle.textContent = "LAVA Decision Drivers Across Segments";
+  driverCard.appendChild(dTitle);
+
+  if (!primaryExps) {
+    const b = document.createElement("p");
+    b.className = "insight-body";
+    b.textContent = "Activate any LAVA mode in Policy A or B to aggregate per-segment decision reasons.";
+    driverCard.appendChild(b);
+  } else {
+    const counts = new Map();
+    for (const e of primaryExps) {
+      counts.set(e.reason_code, (counts.get(e.reason_code) ?? 0) + 1);
+    }
+    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    const b = document.createElement("p");
+    b.className = "insight-body";
+    b.textContent = `Top driver: ${sorted[0]?.[0] ?? "—"} (${sorted[0]?.[1] ?? 0}/${primaryExps.length} segments).`;
+    const chips = document.createElement("div");
+    chips.className = "reason-chips";
+    for (const [code, cnt] of sorted) {
+      const chip = document.createElement("span");
+      chip.className = "reason-chip";
+      chip.textContent = `${code}: ${cnt}`;
+      chips.appendChild(chip);
+    }
+    driverCard.append(b, chips);
+  }
+  analysisContent.appendChild(driverCard);
+}
+
+function drawPreviewFrame(canvas, sample, accentColor, labelText) {
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+  const h = canvas.height;
+  const [gw, gh] = PREVIEW_GRID_BY_LEVEL[sample.level ?? 0] ?? PREVIEW_GRID_BY_LEVEL[0];
+
+  offscreenPreview.width = gw;
+  offscreenPreview.height = gh;
+
+  const t = state.cursorS * 0.45;
+  const grad = offscreenCtx.createLinearGradient(0, 0, gw, gh);
+  grad.addColorStop(0, "#0b1936");
+  grad.addColorStop(0.55, "#152b54");
+  grad.addColorStop(1, "#091326");
+  offscreenCtx.fillStyle = grad;
+  offscreenCtx.fillRect(0, 0, gw, gh);
+
+  // Dynamic geometric motion elements that show pixelation differences clearly across levels
+  const cx = ((Math.sin(t) * 0.35 + 0.5) * gw);
+  const cy = ((Math.cos(t * 0.8) * 0.25 + 0.45) * gh);
+  offscreenCtx.fillStyle = accentColor;
+  offscreenCtx.beginPath();
+  offscreenCtx.arc(cx, cy, Math.max(2, gh * 0.16), 0, Math.PI * 2);
+  offscreenCtx.fill();
+
+  offscreenCtx.fillStyle = "rgba(255,255,255,0.82)";
+  for (let i = 0; i < 4; i += 1) {
+    const barW = gw * (0.18 + i * 0.08);
+    offscreenCtx.fillRect(gw * 0.08, gh * (0.2 + i * 0.16), barW, Math.max(1, gh * 0.05));
+  }
+
+  ctx.clearRect(0, 0, w, h);
+  ctx.imageSmoothingEnabled = (sample.level ?? 0) >= 3;
+  ctx.drawImage(offscreenPreview, 0, 0, gw, gh, 0, 0, w, h);
+
+  ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+  ctx.font = "bold 11px ui-monospace, monospace";
+  ctx.fillText(labelText, 10, h - 10);
+
+  if (sample.in_stall || sample.in_startup) {
+    ctx.fillStyle = sample.in_stall ? "rgba(127, 29, 29, 0.52)" : "rgba(15, 23, 42, 0.56)";
+    ctx.fillRect(0, 0, w, h);
+    const angle = (performance.now() * 0.008) % (Math.PI * 2);
+    ctx.strokeStyle = sample.in_stall ? "#fca5a5" : "#fde68a";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(w / 2, h / 2 - 6, 14, angle, angle + Math.PI * 1.35);
+    ctx.stroke();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 12px ui-sans-serif, system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(sample.in_stall ? "STALL · REBUFFERING" : "STARTUP BUFFERING", w / 2, h / 2 + 24);
+    ctx.textAlign = "start";
+  }
+}
+
+function updateBufferTank(waveEl, valEl, bufferS) {
+  const safeBuf = Number.isFinite(bufferS) ? Math.max(0, bufferS) : 0;
+  valEl.textContent = `${safeBuf.toFixed(2)} s`;
+  const fillPct = Math.min(1, safeBuf / MAX_BUFFER);
+  const topY = 26 - fillPct * 22;
+  const amp = prefersReducedMotion() ? 0 : 1.5;
+  const dy1 = Math.sin(state.wavePhase) * amp;
+  const dy2 = Math.cos(state.wavePhase) * amp;
+  waveEl.setAttribute(
+    "d",
+    `M0,28 L0,${(topY + dy1).toFixed(1)} Q50,${(topY - dy2).toFixed(1)} 100,${(topY + dy1).toFixed(1)} T200,${(topY - dy1).toFixed(1)} L200,28 Z`
+  );
+}
+
+function drawTimelineChart(run) {
+  const rect = chartFrame.getBoundingClientRect();
+  const width = Math.max(320, Math.floor(rect.width));
+  const height = Math.max(400, Math.floor(rect.height));
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+  timelineCanvas.width = Math.floor(width * dpr);
+  timelineCanvas.height = Math.floor(height * dpr);
+  const ctx = timelineCanvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  timelineSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svgCurves.replaceChildren();
+  svgPins.replaceChildren();
+  svgBrush.replaceChildren();
+
+  const padL = 56;
+  const padR = 16;
+  const plotW = Math.max(120, width - padL - padR);
+  const gap = 22;
+  const trackH = Math.floor((height - 44 - gap * 2) / 3);
+  const trackStarts = [18, 18 + trackH + gap, 18 + (trackH + gap) * 2];
+  const duration = Math.max(1, run.durationS);
+  const xForT = (t) => padL + (Math.max(0, Math.min(duration, t)) / duration) * plotW;
+
+  const netRates = [];
+  const sampleCount = 180;
+  for (let i = 0; i <= sampleCount; i += 1) {
+    netRates.push({ t: (i / sampleCount) * duration, kbps: run.trace.rateAt((i / sampleCount) * duration) });
+  }
+  const maxNet = Math.max(6500, ...netRates.map((p) => p.kbps)) * 1.06;
+  const maxBuf = Math.max(
+    16,
+    Math.ceil(
+      Math.max(
+        12,
+        ...run.runA.steps.map((s) => s.buffer_s),
+        ...run.runB.steps.map((s) => s.buffer_s)
+      ) / 4
+    ) * 4
+  );
+  const maxRate = 6500;
+  const topPad = 22;
+  const usableH = Math.max(30, trackH - topPad - 4);
+  const yForVal = (y0, maxV, val) =>
+    y0 + topPad + usableH - (Math.min(maxV, Math.max(0, val)) / maxV) * usableH;
+
+  const tracks = [
+    { title: "Network Bandwidth (kbps)", y0: trackStarts[0], max: maxNet },
+    { title: `Buffer Depth (s · cap ${MAX_BUFFER.toFixed(0)}s)`, y0: trackStarts[1], max: maxBuf },
+    { title: "Selected Bitrate (kbps)", y0: trackStarts[2], max: maxRate },
+  ];
+
+  // Draw grids & stall spans on canvas
+  for (const tr of tracks) {
+    ctx.fillStyle = "rgba(12, 21, 38, 0.72)";
+    ctx.fillRect(padL, tr.y0, plotW, trackH);
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(padL, tr.y0, plotW, trackH);
+
+    ctx.fillStyle = "#cbd5e1";
+    ctx.font = "600 11px ui-sans-serif, system-ui, sans-serif";
+    ctx.fillText(tr.title, padL + 8, tr.y0 + 14);
+
+    for (const frac of [0.25, 0.5, 0.75, 1.0]) {
+      const gy = yForVal(tr.y0, tr.max, tr.max * frac);
+      ctx.beginPath();
+      ctx.moveTo(padL, gy);
+      ctx.lineTo(padL + plotW, gy);
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.08)";
+      ctx.stroke();
+
+      ctx.fillStyle = "#64748b";
+      ctx.font = "10px ui-monospace, monospace";
+      ctx.fillText(String(Math.round(tr.max * frac)), 8, gy + 3);
+    }
+
+    // Shade stalls
+    for (const [steps, fillCol] of [
+      [run.runA.steps, "rgba(251, 113, 133, 0.18)"],
+      [run.runB.steps, "rgba(239, 68, 68, 0.24)"],
+    ]) {
+      for (const s of steps) {
+        if (s.stall_s > 0) {
+          const sx = xForT(s.finished_at - s.stall_s);
+          const sw = Math.max(2, xForT(s.finished_at) - sx);
+          ctx.fillStyle = fillCol;
+          ctx.fillRect(sx, tr.y0 + topPad, sw, usableH + 4);
+        }
       }
     }
-    const paintedKey = `painted:${baseKey}`;
-    paintedBaseMap.set(paintedKey, baseKey);
-    traces.set(paintedKey, modified);
-    const existingOpt = [...traceSelect.options].find((o) => o.value === paintedKey);
-    const label = `${baseKey} + drop (${Math.round(startS)}-${Math.round(endS)}s)`;
-    if (existingOpt) {
-      existingOpt.textContent = label;
-    } else {
-      traceSelect.add(new Option(label, paintedKey));
-    }
-    traceSelect.value = paintedKey;
-    renderTraceCards();
-    setRunDirty(true);
-    runSimulation();
-  } catch (error) {
-    setStatus(`Could not inject drop: ${error.message}`, true);
   }
+
+  // Time axis labels
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "10px ui-monospace, monospace";
+  const lastY = trackStarts[2] + trackH + 14;
+  for (let i = 0; i <= 5; i += 1) {
+    const tVal = (duration * i) / 5;
+    const x = xForT(tVal);
+    ctx.fillText(`${tVal.toFixed(0)}s`, i === 5 ? x - 24 : x - 8, lastY);
+  }
+
+  // Track 0: Network curve
+  let netD = "";
+  for (let i = 0; i < netRates.length; i += 1) {
+    const x = xForT(netRates[i].t);
+    const y = yForVal(trackStarts[0], maxNet, netRates[i].kbps);
+    netD += `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)} `;
+  }
+  svgCurves.appendChild(
+    createSvgEl("path", {
+      d: netD.trim(),
+      fill: "none",
+      stroke: COLOR_NET,
+      "stroke-width": 1.8,
+      "stroke-dasharray": "4 3",
+    })
+  );
+
+  // Track 1: Buffer curves & Track 2: Bitrate step curves
+  const buildSeries = (steps, yValFn, y0, maxV, stepped = false) => {
+    let d = "";
+    for (let i = 0; i < steps.length; i += 1) {
+      const s = steps[i];
+      const val = yValFn(s);
+      const y = yForVal(y0, maxV, val);
+      const x1 = xForT(s.started_at);
+      const x2 = xForT(s.finished_at);
+      if (stepped) {
+        d += `${i === 0 ? "M" : "L"}${x1.toFixed(1)},${y.toFixed(1)} L${x2.toFixed(1)},${y.toFixed(1)} `;
+      } else {
+        d += `${i === 0 ? "M" : "L"}${x2.toFixed(1)},${y.toFixed(1)} `;
+      }
+    }
+    return d.trim();
+  };
+
+  for (const [steps, color, dash] of [
+    [run.runA.steps, COLOR_A, "6 3"],
+    [run.runB.steps, COLOR_B, "none"],
+  ]) {
+    svgCurves.appendChild(
+      createSvgEl("path", {
+        d: buildSeries(steps, (s) => s.buffer_s, trackStarts[1], maxBuf, false),
+        fill: "none",
+        stroke: color,
+        "stroke-width": 2,
+        "stroke-dasharray": dash === "none" ? "" : dash,
+      })
+    );
+    svgCurves.appendChild(
+      createSvgEl("path", {
+        d: buildSeries(steps, (s) => LEVELS[s.level], trackStarts[2], maxRate, true),
+        fill: "none",
+        stroke: color,
+        "stroke-width": 2.2,
+        "stroke-dasharray": dash === "none" ? "" : dash,
+      })
+    );
+  }
+
+  // Clickable Event Pins for stalls & switches (positioned cleanly below header row)
+  const pins = [];
+  for (const [steps, polLabel, col] of [
+    [run.runA.steps, "A", COLOR_A],
+    [run.runB.steps, "B", COLOR_B],
+  ]) {
+    let prev = null;
+    for (const s of steps) {
+      if (s.stall_s > 0) {
+        pins.push({ time: s.finished_at, type: "stall", title: `${polLabel} Stall (${s.stall_s.toFixed(1)}s)`, col: COLOR_STALL });
+      } else if (prev !== null && s.level !== prev) {
+        pins.push({ time: s.started_at, type: "switch", title: `${polLabel} Switch → ${LEVELS[s.level]}k`, col });
+      }
+      prev = s.level;
+    }
+  }
+  const deduped = pins
+    .sort((a, b) => a.time - b.time)
+    .filter((pin, idx, arr) => idx === 0 || pin.type === "stall" || pin.time - arr[idx - 1].time > 8);
+
+  for (const pin of deduped.slice(0, 60)) {
+    const px = xForT(pin.time);
+    const py = pin.type === "stall" ? trackStarts[1] + trackH - 8 : trackStarts[2] + topPad + 6;
+    const dot = createSvgEl("circle", {
+      cx: px.toFixed(1),
+      cy: py,
+      r: pin.type === "stall" ? 4.5 : 3.2,
+      fill: pin.col,
+      stroke: "#020617",
+      "stroke-width": 1.2,
+      style: "cursor:pointer",
+    });
+    const title = createSvgEl("title");
+    title.textContent = `${pin.title} @ ${pin.time.toFixed(1)}s`;
+    dot.appendChild(title);
+    dot.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      stopPlayback();
+      updateCursor(pin.time);
+    });
+    svgPins.appendChild(dot);
+  }
+
+  state.timelineLayout = { width, height, padL, plotW, duration, trackStarts, trackH };
+  drawPlayhead();
 }
 
-function handleClearDrop() {
-  const currentKey = traceSelect.value;
-  if (!currentKey.startsWith("painted:")) return;
-  const baseKey = paintedBaseMap.get(currentKey) ?? "mobile";
-  traces.delete(currentKey);
-  paintedBaseMap.delete(currentKey);
-  const opt = [...traceSelect.options].find((o) => o.value === currentKey);
-  if (opt) opt.remove();
-  traceSelect.value = baseKey;
-  renderTraceCards();
-  runSimulation();
+function drawPlayhead() {
+  if (!state.timelineLayout) return;
+  svgPlayhead.replaceChildren();
+  const { padL, plotW, duration, trackStarts, trackH } = state.timelineLayout;
+  const x = padL + (Math.max(0, Math.min(duration, state.cursorS)) / Math.max(1, duration)) * plotW;
+  const yTop = trackStarts[0];
+  const yBot = trackStarts[2] + trackH;
+
+  svgPlayhead.appendChild(
+    createSvgEl("line", {
+      x1: x.toFixed(1),
+      x2: x.toFixed(1),
+      y1: yTop,
+      y2: yBot,
+      stroke: "#ffffff",
+      "stroke-width": 1.5,
+      "stroke-opacity": 0.9,
+    })
+  );
+  svgPlayhead.appendChild(
+    createSvgEl("circle", {
+      cx: x.toFixed(1),
+      cy: yTop + 6,
+      r: 4,
+      fill: COLOR_B,
+      stroke: "#ffffff",
+      "stroke-width": 1.5,
+    })
+  );
+}
+
+function updateCursor(newCursorS) {
+  if (!state.lastRun) return;
+  const run = state.lastRun;
+  state.cursorS = Math.max(0, Math.min(state.durationS, newCursorS));
+  timeSlider.value = state.cursorS.toFixed(2);
+
+  const sampleA = sampleCursor(run.runA, run.trace, state.cursorS);
+  const sampleB = sampleCursor(run.runB, run.trace, state.cursorS);
+
+  readoutTime.textContent = `${state.cursorS.toFixed(2)} s`;
+  readoutNet.textContent = `${Math.round(sampleA.net_kbps)} kbps`;
+
+  const stateTagA = sampleA.in_stall ? "STALL" : sampleA.in_startup ? "STARTUP" : "PLAYING";
+  const stateTagB = sampleB.in_stall ? "STALL" : sampleB.in_startup ? "STARTUP" : "PLAYING";
+  readoutA.textContent = `${sampleA.bitrate_kbps ?? "—"} kbps · ${formatNumber(sampleA.buffer_s, 1)}s (${stateTagA})`;
+  readoutB.textContent = `${sampleB.bitrate_kbps ?? "—"} kbps · ${formatNumber(sampleB.buffer_s, 1)}s (${stateTagB})`;
+
+  previewMetaA.textContent = `${sampleA.bitrate_kbps ?? "—"} kbps · Q ${formatNumber(sampleA.quality, 1)}`;
+  previewMetaB.textContent = `${sampleB.bitrate_kbps ?? "—"} kbps · Q ${formatNumber(sampleB.quality, 1)}`;
+  previewWrapA.classList.toggle("is-stalled", sampleA.in_stall);
+  previewWrapB.classList.toggle("is-stalled", sampleB.in_stall);
+
+  drawPreviewFrame(previewCanvasA, sampleA, COLOR_A, `${run.policyA.short} · ${sampleA.bitrate_kbps ?? "—"}k`);
+  drawPreviewFrame(previewCanvasB, sampleB, COLOR_B, `${run.policyB.short} · ${sampleB.bitrate_kbps ?? "—"}k`);
+  updateBufferTank(tankAWave, tankAVal, sampleA.buffer_s);
+  updateBufferTank(tankBWave, tankBVal, sampleB.buffer_s);
+
+  updateLavaBrainUI(run, sampleA, sampleB);
+  drawPlayhead();
 }
 
 function stopPlayback() {
-  if (rafId !== null) {
-    cancelAnimationFrame(rafId);
-    rafId = null;
+  state.playing = false;
+  if (state.rafId !== null) {
+    cancelAnimationFrame(state.rafId);
+    state.rafId = null;
   }
-  lastFrameMs = null;
-  isPlaying = false;
-  playBtn.disabled = !currentView;
+  playBtn.disabled = false;
   pauseBtn.disabled = true;
 }
 
 function startPlayback() {
-  if (!currentView) return;
-  if (cursorS >= currentView.duration) {
-    cursorS = 0;
-    slider.value = "0";
+  if (!state.lastRun || state.playing) return;
+  if (state.cursorS >= state.durationS - 0.01) {
+    updateCursor(0);
   }
-  if (rafId !== null) cancelAnimationFrame(rafId);
-  isPlaying = true;
-  lastFrameMs = null;
+  state.playing = true;
+  state.lastFrameMs = performance.now();
   playBtn.disabled = true;
   pauseBtn.disabled = false;
-  rafId = requestAnimationFrame(tickPlayback);
-}
 
-function tickPlayback(nowMs) {
-  if (!isPlaying || !currentView) {
-    rafId = null;
-    return;
-  }
-  if (lastFrameMs !== null) {
-    const dt = Math.min(0.1, Math.max(0, (nowMs - lastFrameMs) / 1000));
-    cursorS = Math.min(currentView.duration, cursorS + dt * playbackSpeed);
-    slider.value = cursorS.toFixed(2);
-    renderAtCursor(nowMs);
-    if (cursorS >= currentView.duration) {
+  const tick = (nowMs) => {
+    if (!state.playing) return;
+    const dt = Math.min(0.25, Math.max(0, (nowMs - state.lastFrameMs) / 1000));
+    state.lastFrameMs = nowMs;
+    state.wavePhase += dt * 4.2;
+    const nextT = state.cursorS + dt * state.speed;
+    if (nextT >= state.durationS) {
+      updateCursor(state.durationS);
       stopPlayback();
       return;
     }
-  } else {
-    renderAtCursor(nowMs);
-  }
-  lastFrameMs = nowMs;
-  rafId = requestAnimationFrame(tickPlayback);
-}
-
-function collectEvents(runA, runB) {
-  const events = [];
-  const collectFor = (policyTag, run) => {
-    for (let i = 0; i < run.steps.length; i += 1) {
-      const s = run.steps[i];
-      if (s.stall_s > 0) {
-        events.push({
-          time: s.finished_at - s.stall_s,
-          endTime: s.finished_at,
-          kind: "stall",
-          policy: policyTag,
-          label: `${policyTag} stall (${s.stall_s.toFixed(1)}s)`,
-        });
-      }
-      if (i > 0 && s.level !== run.steps[i - 1].level) {
-        events.push({
-          time: s.started_at,
-          endTime: s.started_at,
-          kind: "switch",
-          policy: policyTag,
-          label: `${policyTag} ${LEVELS[run.steps[i - 1].level]}→${LEVELS[s.level]} kbps`,
-        });
-      }
-    }
+    updateCursor(nextT);
+    state.rafId = requestAnimationFrame(tick);
   };
-  collectFor("A", runA);
-  collectFor("B", runB);
-  events.sort((a, b) => a.time - b.time);
-  return events;
+  state.rafId = requestAnimationFrame(tick);
 }
 
-function jumpToEvent(direction) {
-  if (!currentView || currentView.events.length === 0) return;
-  const eps = 0.06;
-  let target = null;
-  if (direction > 0) {
-    target = currentView.events.find((ev) => ev.time > cursorS + eps) ?? currentView.events[0];
-  } else {
-    for (let i = currentView.events.length - 1; i >= 0; i -= 1) {
-      if (currentView.events[i].time < cursorS - eps) {
-        target = currentView.events[i];
-        break;
-      }
-    }
-    if (!target) target = currentView.events[currentView.events.length - 1];
-  }
-  if (target) {
-    cursorS = Math.min(currentView.duration, Math.max(0, target.time));
-    slider.value = cursorS.toFixed(2);
-    renderAtCursor();
-  }
-}
-
-function animateOdometers(targets) {
-  if (odometerRafId !== null) cancelAnimationFrame(odometerRafId);
-  if (prefersReducedMotion()) {
-    for (const { el, format, to } of targets) {
-      el.textContent = format(to);
-    }
-    return;
-  }
-  const startMs = performance.now();
-  const durMs = 360;
-  function frame(nowMs) {
-    const p = Math.min(1, (nowMs - startMs) / durMs);
-    const eased = 1 - (1 - p) ** 3;
-    for (const { el, format, to } of targets) {
-      el.textContent = format(to * eased);
-    }
-    if (p < 1) {
-      odometerRafId = requestAnimationFrame(frame);
-    } else {
-      odometerRafId = null;
-    }
-  }
-  odometerRafId = requestAnimationFrame(frame);
-}
-
-function renderSummary(runA, runB, policyA, policyB, deviceProfile, qualitySource) {
-  const statsA = computePlaybackStats(runA);
-  const statsB = computePlaybackStats(runB);
-
-  qualitySourceBadge.textContent = qualitySource;
-  deviceBadge.textContent = deviceProfile.label;
-  bezelCapLabel.textContent = deviceProfile.label;
-  deviceBezel.dataset.device = deviceProfile.id;
-
-  summaryLabelA.textContent = `A: ${policyA.label}`;
-  summaryLabelB.textContent = `B: ${policyB.label}`;
-  colAHeader.textContent = `A: ${policyA.short}`;
-  colBHeader.textContent = `B: ${policyB.short}`;
-  legendA.textContent = `A: ${policyA.short}`;
-  legendB.textContent = `B: ${policyB.short}`;
-  previewTitleA.textContent = `A: ${policyA.short}`;
-  previewTitleB.textContent = `B: ${policyB.short}`;
-
-  const qualityLabel = qualitySource === "imported VMAF"
-    ? "Mean quality (imported VMAF)"
-    : "Mean quality (proxy)";
-
-  const cardsSpec = [
-    {
-      title: "Data used",
-      a: runA.summary.transferred_mb,
-      b: runB.summary.transferred_mb,
-      fmt: (v) => `${v.toFixed(2)} MB`,
-      delta: (d) => formatSigned(d, 2, " MB"),
-      higherBetter: false,
-    },
-    {
-      title: qualityLabel,
-      a: runA.summary.quality,
-      b: runB.summary.quality,
-      fmt: (v) => `${v.toFixed(2)} / 100`,
-      delta: (d) => formatSigned(d, 2),
-      higherBetter: true,
-    },
-    {
-      title: "Startup delay",
-      a: runA.summary.startup_s,
-      b: runB.summary.startup_s,
-      fmt: (v) => `${v.toFixed(2)} s`,
-      delta: (d) => formatSigned(d, 2, " s"),
-      higherBetter: false,
-    },
-    {
-      title: "Stall count",
-      a: statsA.stall_count,
-      b: statsB.stall_count,
-      fmt: (v) => String(Math.round(v)),
-      delta: (d) => formatSigned(d, 0),
-      higherBetter: false,
-    },
-    {
-      title: "Total stall time",
-      a: statsA.total_stall_s,
-      b: statsB.total_stall_s,
-      fmt: (v) => `${v.toFixed(2)} s`,
-      delta: (d) => formatSigned(d, 2, " s"),
-      higherBetter: false,
-    },
-    {
-      title: "Quality switches",
-      a: statsA.quality_switches,
-      b: statsB.quality_switches,
-      fmt: (v) => String(Math.round(v)),
-      delta: (d) => formatSigned(d, 0),
-      higherBetter: false,
-    },
-  ];
-
-  const odoTargets = [];
-  const cardNodes = cardsSpec.map((spec) => {
-    const card = document.createElement("article");
-    card.className = "metric-card spotlight-card";
-
-    const title = document.createElement("div");
-    title.className = "metric-card-title";
-    title.textContent = spec.title;
-
-    const pair = document.createElement("div");
-    pair.className = "metric-pair";
-    const valA = document.createElement("span");
-    valA.className = "metric-val col-a";
-    const valB = document.createElement("span");
-    valB.className = "metric-val col-b";
-    odoTargets.push(
-      { el: valA, format: (v) => `A ${spec.fmt(v)}`, to: spec.a },
-      { el: valB, format: (v) => `B ${spec.fmt(v)}`, to: spec.b }
-    );
-    pair.append(valA, valB);
-
-    const maxVal = Math.max(1e-6, spec.a, spec.b);
-    const bars = document.createElement("div");
-    bars.className = "prop-bars";
-    for (const [cls, val] of [["prop-fill-a", spec.a], ["prop-fill-b", spec.b]]) {
-      const track = document.createElement("div");
-      track.className = "prop-track";
-      const fill = document.createElement("div");
-      fill.className = `prop-fill ${cls}`;
-      fill.style.width = `${Math.min(100, (val / maxVal) * 100).toFixed(1)}%`;
-      track.append(fill);
-      bars.append(track);
-    }
-
-    const diff = spec.b - spec.a;
-    const deltaRow = document.createElement("div");
-    deltaRow.className = "metric-delta";
-    const deltaLabel = document.createElement("span");
-    deltaLabel.textContent = "B − A";
-    const deltaBadge = document.createElement("strong");
-    let badgeClass = "is-neutral";
-    if (Math.abs(diff) > 1e-6) {
-      const improved = spec.higherBetter ? diff > 0 : diff < 0;
-      badgeClass = improved ? "is-win" : "is-loss";
-    }
-    deltaBadge.className = `delta-badge ${badgeClass}`;
-    deltaBadge.textContent = spec.delta(diff);
-    deltaRow.append(deltaLabel, deltaBadge);
-
-    card.append(title, pair, bars, deltaRow);
-    return card;
-  });
-
-  summaryCardsEl.replaceChildren(...cardNodes);
-  animateOdometers(odoTargets);
-
-  const tableSpec = [
-    ...cardsSpec,
-    {
-      title: "Quality per MB",
-      a: runA.summary.quality_per_mb,
-      b: runB.summary.quality_per_mb,
-      fmt: (v) => v.toFixed(3),
-      delta: (d) => formatSigned(d, 3),
-    },
-    {
-      title: "Time stalled (%)",
-      a: runA.summary.rebuffer_ratio * 100,
-      b: runB.summary.rebuffer_ratio * 100,
-      fmt: (v) => `${v.toFixed(2)}%`,
-      delta: (d) => formatSigned(d, 2, "%"),
-    },
-  ];
-
-  const rows = tableSpec.map((spec) => {
-    const tr = document.createElement("tr");
-    const th = document.createElement("th");
-    th.scope = "row";
-    th.textContent = spec.title;
-    const tdA = document.createElement("td");
-    tdA.textContent = spec.fmt(spec.a);
-    const tdB = document.createElement("td");
-    tdB.textContent = spec.fmt(spec.b);
-    const tdD = document.createElement("td");
-    tdD.textContent = spec.delta(spec.b - spec.a);
-    tr.append(th, tdA, tdB, tdD);
-    return tr;
-  });
-  summaryBody.replaceChildren(...rows);
-}
-
-function renderScatterPlot() {
-  if (scatterPanel.hidden || compareRows.length === 0) return;
-  const W = 640;
-  const H = 240;
-  const padL = 48;
-  const padR = 20;
-  const padT = 18;
-  const padB = 34;
-
-  const maxMb = maxInSeries(compareRows, 10, (r) => r.transferredMb) * 1.08;
-  const minQ = Math.max(0, minInSeries(compareRows, 100, (r) => r.quality) - 5);
-  const maxQ = 100;
-
-  const sx = (mb) => padL + ((W - padL - padR) * mb) / maxMb;
-  const sy = (q) => padT + ((H - padT - padB) * (maxQ - q)) / Math.max(1, maxQ - minQ);
-
-  const nodes = [];
-  nodes.push(
-    svgEl("rect", {
-      x: padL,
-      y: padT,
-      width: W - padL - padR,
-      height: H - padT - padB,
-      fill: "none",
-      stroke: "rgba(148,163,184,0.24)",
-    })
+function getSortedFilteredCompareRows() {
+  const { policy, clip, trace } = state.matrixFilters;
+  const rows = state.compareRows.filter(
+    (r) =>
+      (policy === "all" || r.policyId === policy) &&
+      (clip === "all" || r.clip === clip) &&
+      (trace === "all" || r.trace === trace)
   );
-
-  for (let i = 0; i <= 4; i += 1) {
-    const q = minQ + ((maxQ - minQ) * i) / 4;
-    const y = sy(q);
-    nodes.push(
-      svgEl("line", { x1: padL, x2: W - padR, y1: y, y2: y, stroke: "rgba(148,163,184,0.12)" })
-    );
-    const lbl = svgEl("text", { x: padL - 6, y: y + 4, "text-anchor": "end", fill: "#94a3b8", "font-size": 10 });
-    lbl.textContent = q.toFixed(0);
-    nodes.push(lbl);
-  }
-
-  const xLabel = svgEl("text", { x: (padL + W - padR) / 2, y: H - 6, "text-anchor": "middle", fill: "#94a3b8", "font-size": 11 });
-  xLabel.textContent = "Data Used (MB) →";
-  nodes.push(xLabel);
-
-  for (const row of compareRows) {
-    const cx = sx(row.transferredMb);
-    const cy = sy(row.quality);
-    const isActive =
-      currentView &&
-      row.clip === currentView.clipKey &&
-      row.trace === currentView.traceKey;
-    const color = row.policyId === "baseline" ? "#38bdf8" : "#34d399";
-    const circle = svgEl("circle", {
-      cx,
-      cy,
-      r: isActive ? 6.5 : 4.2,
-      fill: color,
-      "fill-opacity": isActive ? "0.95" : "0.6",
-      stroke: isActive ? "#f1f5f9" : "none",
-      "stroke-width": isActive ? "1.5" : "0",
-    });
-    circle.addEventListener("mouseenter", () => {
-      scatterReadout.textContent =
-        `${row.policyId} · ${row.clip} × ${row.trace}: Q=${row.quality.toFixed(2)}, ${row.transferredMb.toFixed(2)} MB (${row.qualityPerMb.toFixed(3)} Q/MB, ${row.totalStallS.toFixed(1)}s stall)`;
-    });
-    nodes.push(circle);
-  }
-
-  scatterSvg.replaceChildren(...nodes);
+  const { key, dir } = state.matrixSort;
+  const mult = dir === "asc" ? 1 : -1;
+  rows.sort((a, b) => {
+    const va = a[key];
+    const vb = b[key];
+    if (typeof va === "string" && typeof vb === "string") {
+      return va.localeCompare(vb) * mult;
+    }
+    return (Number(va) - Number(vb)) * mult;
+  });
+  return rows;
 }
 
-function renderMatrixFilters() {
-  const mkFilter = (container, key, options) => {
-    const btns = options.map((val) => {
+function renderCompareFilters() {
+  const renderSet = (container, key, options) => {
+    container.replaceChildren();
+    for (const [val, label] of options) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "pill-btn";
-      btn.textContent = val === "all" ? "All" : val;
-      btn.setAttribute("aria-pressed", String(matrixFilters[key] === val));
+      btn.className = "pill";
+      if (state.matrixFilters[key] === val) btn.classList.add("is-active");
+      btn.textContent = label;
       btn.addEventListener("click", () => {
-        matrixFilters[key] = val;
-        renderCompareTableOnly();
+        state.matrixFilters[key] = val;
+        renderCompareFilters();
+        renderCompareTable();
       });
-      return btn;
-    });
-    container.replaceChildren(...btns);
+      container.appendChild(btn);
+    }
   };
 
-  mkFilter(filterPolicyEl, "policy", ["all", ...POLICIES.keys()]);
-  mkFilter(filterClipEl, "clip", ["all", ...Object.keys(clips)]);
-  mkFilter(filterTraceEl, "trace", ["all", ...traces.keys()]);
-}
-
-function renderCompareTableOnly() {
-  renderMatrixFilters();
-
-  const filtered = compareRows.filter((row) => {
-    if (matrixFilters.policy !== "all" && row.policyId !== matrixFilters.policy) return false;
-    if (matrixFilters.clip !== "all" && row.clip !== matrixFilters.clip) return false;
-    if (matrixFilters.trace !== "all" && row.trace !== matrixFilters.trace) return false;
-    return true;
-  });
-
-  const { key, dir } = matrixSort;
-  const mult = dir === "asc" ? 1 : -1;
-  filtered.sort((a, b) => {
-    const av = a[key];
-    const bv = b[key];
-    if (typeof av === "string") return av.localeCompare(bv) * mult;
-    return (av - bv) * mult;
-  });
-
-  for (const btn of sortButtons) {
-    btn.dataset.active = String(btn.dataset.sort === key);
-  }
-
-  const trNodes = filtered.map((row, idx) => {
-    const tr = document.createElement("tr");
-    tr.className = "compare-row";
-    tr.style.setProperty("--row-i", String(Math.min(idx, 20)));
-    tr.title = "Click to load this run into the simulator stage";
-    tr.addEventListener("click", () => {
-      clipSelect.value = row.clip;
-      if ([...traceSelect.options].some((o) => o.value === row.trace)) {
-        traceSelect.value = row.trace;
-      }
-      if (row.policyId === "baseline") {
-        policyASelect.value = "baseline";
-      } else {
-        policyBSelect.value = row.policyId;
-      }
-      runSimulation();
-      window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
-    });
-
-    const addCell = (text) => {
-      const td = document.createElement("td");
-      td.textContent = text;
-      tr.append(td);
-    };
-
-    const addMicroCell = (text, pct, fillClass) => {
-      const td = document.createElement("td");
-      const wrap = document.createElement("div");
-      wrap.className = "micro-cell";
-      const valSpan = document.createElement("span");
-      valSpan.textContent = text;
-      const bar = document.createElement("div");
-      bar.className = "micro-bar";
-      const fill = document.createElement("div");
-      fill.className = `micro-fill ${fillClass}`;
-      fill.style.width = `${Math.min(100, Math.max(0, pct)).toFixed(1)}%`;
-      bar.append(fill);
-      wrap.append(valSpan, bar);
-      td.append(wrap);
-      tr.append(td);
-    };
-
-    addCell(row.policyId);
-    addCell(row.clip);
-    addCell(row.trace);
-    addCell(row.qualitySource);
-    addMicroCell(row.quality.toFixed(2), row.quality, "micro-fill-q");
-    addCell(row.transferredMb.toFixed(2));
-    addCell(row.qualityPerMb.toFixed(3));
-    addCell(row.startupS.toFixed(2));
-    addCell(String(row.stallCount));
-    addCell(row.totalStallS.toFixed(2));
-    addMicroCell(`${(row.rebufferRatio * 100).toFixed(2)}%`, row.rebufferRatio * 100, "micro-fill-s");
-    addCell(String(row.qualitySwitches));
-
-    return tr;
-  });
-
-  compareBody.replaceChildren(...trNodes);
-}
-
-function renderCompareView(deviceProfile) {
-  compareRows = buildCompareMatrix({
-    clips,
-    traces,
-    policies: [...POLICIES.values()],
-    deviceProfile,
-    qualityTable: importedQualityTable,
-  });
-
-  compareSubtitle.textContent =
-    `${compareRows.length} runs · device: ${deviceProfile.label} (assumed cap) · click any row to load`;
-  renderCompareTableOnly();
-  renderScatterPlot();
-}
-
-function buildBufferSeries(run) {
-  const steps = run.steps;
-  if (steps.length === 0) return [];
-  const points = [[0, 0]];
-  let playing = false;
-  let prevBuffer = 0;
-
-  for (let i = 0; i < steps.length; i += 1) {
-    const step = steps[i];
-    if (playing) {
-      const elapsed = step.finished_at - step.started_at;
-      if (elapsed > prevBuffer) {
-        points.push([step.started_at + prevBuffer, 0], [step.finished_at, 0]);
-      } else {
-        points.push([step.finished_at, prevBuffer - elapsed]);
-      }
-    } else {
-      points.push([step.finished_at, prevBuffer]);
-    }
-    points.push([step.finished_at, step.buffer_s]);
-    prevBuffer = step.buffer_s;
-    if (!playing && step.finished_at >= run.playback_start) {
-      playing = true;
-    }
-  }
-  points.push([run.ended_at, 0]);
-  return points;
-}
-
-function buildPathD(points, xFn, yFn) {
-  if (points.length === 0) return "";
-  const parts = [];
-  for (let i = 0; i < points.length; i += 1) {
-    const px = xFn(points[i][0]).toFixed(2);
-    const py = yFn(points[i][1]).toFixed(2);
-    parts.push(`${i === 0 ? "M" : "L"}${px},${py}`);
-  }
-  return parts.join(" ");
-}
-
-function drawTimeline(animateSweep = false) {
-  if (!currentView) return;
-  const { trace, runA, runB, duration, events } = currentView;
-
-  const width = timelineCanvas.clientWidth;
-  const height = timelineCanvas.clientHeight;
-  if (width <= 0 || height <= 0) return;
-
-  const dpr = window.devicePixelRatio || 1;
-  timelineCanvas.width = Math.round(width * dpr);
-  timelineCanvas.height = Math.round(height * dpr);
-  timelineCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  timelineCtx.clearRect(0, 0, width, height);
-  timelineCtx.font = "11px ui-monospace, monospace";
-
-  const left = 52;
-  const right = width - 14;
-  const trackHeight = Math.max(54, Math.floor((height - 114) / 3));
-  const rowGap = trackHeight + 35;
-  const trackTop = (row) => 22 + row * rowGap;
-  const x = (t) => left + ((right - left) * Math.min(duration, Math.max(0, t))) / duration;
-  const timeAtX = (px) => Math.min(duration, Math.max(0, ((px - left) / Math.max(1, right - left)) * duration));
-
-  const networkMax = maxInSeries(trace.rates, 1);
-  const bufferMax = Math.max(
-    maxInSeries(runA.steps, 1, (s) => s.buffer_s),
-    maxInSeries(runB.steps, 1, (s) => s.buffer_s)
-  );
-  const rateMax = maxInSeries(LEVELS, 1);
-
-  const tracks = [
-    ["Bandwidth (kbps)", networkMax.toFixed(0), networkMax],
-    ["Buffer (s)", bufferMax.toFixed(0), bufferMax],
-    ["Selected bitrate (kbps)", String(rateMax), rateMax],
-  ];
-  const y = (row, val) => trackTop(row) + trackHeight * (1 - val / tracks[row][2]);
-
-  timelineLayout = { width, height, left, right, trackTop, trackHeight, x, y, timeAtX, duration };
-
-  // Canvas: shaded stall intervals + gridlines + axis labels
-  for (const run of [runA, runB]) {
-    timelineCtx.fillStyle = "rgba(251, 113, 133, 0.16)";
-    for (const s of run.steps) {
-      if (s.stall_s <= 0) continue;
-      const x0 = x(s.finished_at - s.stall_s);
-      const w = Math.max(2, x(s.finished_at) - x0);
-      for (const row of [1, 2]) {
-        timelineCtx.fillRect(x0, trackTop(row), w, trackHeight);
-      }
-    }
-  }
-
-  tracks.forEach(([label, peak], row) => {
-    const top = trackTop(row);
-    timelineCtx.fillStyle = "rgba(148, 163, 184, 0.12)";
-    timelineCtx.fillRect(left, top + trackHeight * 0.5, right - left, 1);
-    timelineCtx.fillStyle = "#cbd5e1";
-    timelineCtx.fillText(label, left, top - 6);
-    timelineCtx.fillStyle = "#94a3b8";
-    timelineCtx.fillText(peak, 2, top + 10);
-    timelineCtx.fillText("0", 2, y(row, 0));
-    timelineCtx.strokeStyle = "rgba(148, 163, 184, 0.25)";
-    timelineCtx.strokeRect(left, top, right - left, trackHeight);
-  });
-
-  const axisY = trackTop(2) + trackHeight + 17;
-  timelineCtx.fillStyle = "#94a3b8";
-  timelineCtx.fillText("0 s", left, axisY);
-  timelineCtx.textAlign = "center";
-  timelineCtx.fillText(`${(duration / 2).toFixed(0)} s`, (left + right) / 2, axisY);
-  timelineCtx.textAlign = "right";
-  timelineCtx.fillText(`${duration.toFixed(0)} s`, right, axisY);
-  timelineCtx.textAlign = "start";
-
-  // SVG overlay curves + pins + playhead
-  timelineSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-
-  const netPairs = trace.times
-    .map((t, idx) => [t, trace.rates[idx]])
-    .filter(([t]) => t <= duration);
-  const netPoints = netPairs.flatMap(([t, r], idx) => [
-    [t, r],
-    [netPairs[idx + 1]?.[0] ?? duration, r],
+  renderSet(filterPolicyGroup, "policy", [
+    ["all", "All"],
+    ...[...POLICIES.values()].map((p) => [p.id, p.short]),
   ]);
-
-  const bitratePoints = (run) =>
-    run.steps.flatMap((s) => {
-      const rate = LEVELS[s.level];
-      return [[s.started_at, rate], [s.finished_at, rate]];
-    });
-
-  const curveSpecs = [
-    { d: buildPathD(netPoints, x, (v) => y(0, v)), stroke: "#fbbf24", dash: "" },
-    { d: buildPathD(buildBufferSeries(runA), x, (v) => y(1, v)), stroke: "#38bdf8", dash: "" },
-    { d: buildPathD(buildBufferSeries(runB), x, (v) => y(1, v)), stroke: "#34d399", dash: "6 4" },
-    { d: buildPathD(bitratePoints(runA), x, (v) => y(2, v)), stroke: "#38bdf8", dash: "" },
-    { d: buildPathD(bitratePoints(runB), x, (v) => y(2, v)), stroke: "#34d399", dash: "6 4" },
-  ];
-
-  const pathNodes = curveSpecs.map((spec) => {
-    const p = svgEl("path", {
-      d: spec.d,
-      fill: "none",
-      stroke: spec.stroke,
-      "stroke-width": "1.9",
-      "stroke-linejoin": "round",
-      ...(spec.dash ? { "stroke-dasharray": spec.dash } : {}),
-    });
-    return p;
-  });
-  svgCurves.replaceChildren(...pathNodes);
-
-  if (animateSweep && !prefersReducedMotion()) {
-    for (const p of pathNodes) {
-      if (p.hasAttribute("stroke-dasharray")) continue;
-      const len = p.getTotalLength?.() ?? 0;
-      if (len > 0) {
-        p.style.strokeDasharray = `${len}`;
-        p.style.strokeDashoffset = `${len}`;
-        p.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], {
-          duration: 520,
-          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-          fill: "forwards",
-        });
-      }
-    }
-  }
-
-  // Event pins (stalls & switches)
-  const pinNodes = [];
-  for (const ev of events) {
-    const px = x(ev.time);
-    const isStall = ev.kind === "stall";
-    const py = isStall ? trackTop(1) + trackHeight - 5 : trackTop(2) + 6;
-    const color = isStall ? "#fb7185" : ev.policy === "A" ? "#38bdf8" : "#34d399";
-    const g = svgEl("g", { class: "event-pin" });
-    if (isStall) {
-      g.append(
-        svgEl("circle", {
-          cx: px,
-          cy: py,
-          r: 4.5,
-          fill: "none",
-          stroke: "#fb7185",
-          "stroke-width": 1.2,
-          class: "radar-ring",
-        })
-      );
-    }
-    const dot = svgEl("circle", { cx: px, cy: py, r: isStall ? 3.5 : 2.5, fill: color });
-    const title = svgEl("title");
-    title.textContent = `${ev.time.toFixed(1)}s · ${ev.label}`;
-    g.append(dot, title);
-    g.addEventListener("click", (event) => {
-      event.stopPropagation();
-      cursorS = ev.time;
-      slider.value = cursorS.toFixed(2);
-      renderAtCursor();
-    });
-    pinNodes.push(g);
-  }
-  svgPins.replaceChildren(...pinNodes);
-
-  updateSvgPlayhead();
+  renderSet(filterClipGroup, "clip", [
+    ["all", "All"],
+    ...Object.keys(state.clips).map((c) => [c, c]),
+  ]);
+  renderSet(filterTraceGroup, "trace", [
+    ["all", "All"],
+    ...[...state.traces.keys()].map((t) => [t, t]),
+  ]);
 }
 
-function updateSvgPlayhead() {
-  if (!timelineLayout || !currentView) return;
-  const { x, y, trackTop, trackHeight } = timelineLayout;
-  const cx = x(cursorS);
-  const topY = trackTop(0);
-  const botY = y(2, 0);
+function renderCompareTable() {
+  compareBody.replaceChildren();
+  const rows = getSortedFilteredCompareRows();
+  const activeClip = clipSelect.value;
+  const activeTrace = traceSelect.value;
+  const activeA = policyASelect.value;
+  const activeB = policyBSelect.value;
 
-  const line = svgEl("line", {
-    x1: cx,
-    x2: cx,
-    y1: topY,
-    y2: botY,
-    stroke: "#f1f5f9",
-    "stroke-width": 1.4,
-  });
-  const beaconPulse = svgEl("circle", {
-    cx,
-    cy: topY,
-    r: 4,
-    fill: "none",
-    stroke: "#38bdf8",
-    "stroke-width": 1.4,
-    class: "radar-ring",
-  });
-  const beacon = svgEl("circle", { cx, cy: topY, r: 3.5, fill: "#38bdf8" });
-  const handle = svgEl("rect", {
-    x: cx - 3,
-    y: trackTop(1) + trackHeight / 2 - 8,
-    width: 6,
-    height: 16,
-    rx: 2,
-    fill: "#f1f5f9",
-  });
-
-  svgPlayhead.replaceChildren(line, beaconPulse, beacon, handle);
-}
-
-function updateBufferTank(waveEl, valEl, bufferS) {
-  const maxTankS = 24;
-  const fillFrac = Math.min(1, Math.max(0, bufferS / maxTankS));
-  const topY = (26 - fillFrac * 22).toFixed(1);
-  const amp = fillFrac > 0.02 ? 2.5 : 0;
-  waveEl.setAttribute(
-    "d",
-    `M0,28 L0,${topY} Q25,${(Number(topY) - amp).toFixed(1)} 50,${topY} T100,${topY} T150,${topY} T200,${topY} L200,28 Z`
-  );
-  valEl.textContent = `${bufferS.toFixed(2)} s`;
-}
-
-function drawPreview(canvasEl, wrapEl, metaEl, sample, wallMs) {
-  const width = canvasEl.clientWidth || 320;
-  const height = canvasEl.clientHeight || 180;
-  const dpr = window.devicePixelRatio || 1;
-  const targetW = Math.max(1, Math.round(width * dpr));
-  const targetH = Math.max(1, Math.round(height * dpr));
-  if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
-    canvasEl.width = targetW;
-    canvasEl.height = targetH;
-  }
-
-  const ctx = canvasEl.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, width, height);
-
-  const level = sample.playingStep?.level ?? 0;
-  wrapEl.classList.toggle("is-low-bitrate", level <= 1);
-  wrapEl.classList.toggle("is-stalled", sample.isStalling);
-
-  const [gw, gh] = PREVIEW_GRID_BY_LEVEL[level] ?? PREVIEW_GRID_BY_LEVEL[0];
-  offscreenPreview.width = gw;
-  offscreenPreview.height = gh;
-
-  const t = sample.playbackTimeS;
-  offscreenCtx.fillStyle = "#163524";
-  offscreenCtx.fillRect(0, 0, gw, gh);
-
-  offscreenCtx.fillStyle = "#0f1c2b";
-  offscreenCtx.fillRect(0, 0, gw, Math.max(2, Math.floor(gh * 0.28)));
-
-  offscreenCtx.fillStyle = "#1e4b32";
-  for (let i = 0; i < 6; i += 2) {
-    const sx = Math.floor((i * gw) / 6);
-    offscreenCtx.fillRect(sx, Math.floor(gh * 0.28), Math.ceil(gw / 6), gh);
-  }
-  offscreenCtx.fillStyle = "#cbd5e1";
-  offscreenCtx.fillRect(Math.floor(gw * 0.5), Math.floor(gh * 0.28), Math.max(1, Math.floor(gw * 0.02)), gh);
-
-  const ballX = gw * (0.5 + 0.34 * Math.sin(t * 1.15));
-  const ballY = gh * (0.62 + 0.18 * Math.cos(t * 2.1));
-  const p1X = gw * (0.35 + 0.18 * Math.sin(t * 0.9));
-  const p1Y = gh * (0.58 + 0.1 * Math.cos(t * 1.3));
-  const p2X = gw * (0.65 - 0.16 * Math.sin(t * 0.85));
-  const p2Y = gh * (0.64 - 0.1 * Math.sin(t * 1.4));
-
-  const playerW = Math.max(1, Math.round(gw * 0.045));
-  const playerH = Math.max(2, Math.round(gh * 0.14));
-  offscreenCtx.fillStyle = "#38bdf8";
-  offscreenCtx.fillRect(Math.round(p1X - playerW / 2), Math.round(p1Y - playerH / 2), playerW, playerH);
-  offscreenCtx.fillStyle = "#fb7185";
-  offscreenCtx.fillRect(Math.round(p2X - playerW / 2), Math.round(p2Y - playerH / 2), playerW, playerH);
-
-  const ballR = Math.max(1, Math.round(gw * 0.028));
-  offscreenCtx.fillStyle = "#f1f5f9";
-  offscreenCtx.fillRect(Math.round(ballX - ballR), Math.round(ballY - ballR), ballR * 2, ballR * 2);
-
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(offscreenPreview, 0, 0, width, height);
-  ctx.imageSmoothingEnabled = true;
-
-  if (sample.isStalling || sample.phase === "buffering") {
-    ctx.fillStyle = "rgba(7, 11, 16, 0.56)";
-    ctx.fillRect(0, 0, width, height);
-
-    const cx = width / 2;
-    const cy = height / 2 - 6;
-    const radius = Math.min(width, height) * 0.12;
-    const angle = ((wallMs || performance.now()) / 1000) * 5;
-
-    ctx.strokeStyle = "rgba(241, 245, 249, 0.22)";
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.strokeStyle = sample.isStalling ? "#fb7185" : "#38bdf8";
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius, angle, angle + Math.PI * 1.35);
-    ctx.stroke();
-    ctx.lineCap = "butt";
-    ctx.lineWidth = 1;
-
-    ctx.fillStyle = "#f1f5f9";
-    ctx.font = "600 12px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(
-      sample.isStalling ? "SIGNAL STALL · REBUFFERING" : "BUFFERING · INITIAL STARTUP",
-      cx,
-      cy + radius + 20
-    );
-    ctx.textAlign = "start";
-  } else if (sample.phase === "ended") {
-    ctx.fillStyle = "rgba(7, 11, 16, 0.5)";
-    ctx.fillRect(0, height - 26, width, 26);
-    ctx.fillStyle = "#f1f5f9";
-    ctx.font = "600 11px ui-monospace, monospace";
-    ctx.fillText("Playback complete", 10, height - 9);
-  }
-
-  const kbps = LEVELS[level];
-  const stateLabel =
-    sample.phase === "stalled"
-      ? "STALL"
-      : sample.phase === "buffering"
-        ? "BUFFER"
-        : sample.phase === "ended"
-          ? "ENDED"
-          : `${kbps} kbps`;
-  metaEl.textContent = `${kbps} kbps · ${stateLabel}`;
-}
-
-function updateCursorReadout(sampleA, sampleB) {
-  const { trace } = currentView;
-  const netRate = trace.rateAt(cursorS);
-
-  const fmtSample = (sample) => {
-    const dl = sample.activeStep ? `${LEVELS[sample.activeStep.level]}k dl` : "dl done";
-    const status = sample.isStalling
-      ? "STALLED"
-      : sample.phase === "buffering"
-        ? "STARTUP"
-        : sample.phase === "ended"
-          ? "ENDED"
-          : `${LEVELS[sample.playingStep.level]}k play`;
-    return `${status} · buf ${sample.bufferS.toFixed(2)}s · ${dl}`;
-  };
-
-  readoutTime.textContent = `${cursorS.toFixed(2)} s`;
-  readoutNet.textContent = `${netRate.toFixed(0)} kbps`;
-  readoutA.textContent = fmtSample(sampleA);
-  readoutB.textContent = fmtSample(sampleB);
-}
-
-function renderAtCursor(wallMs = performance.now()) {
-  if (!currentView) return;
-  const sampleA = samplePlaybackAt(currentView.runA, cursorS);
-  const sampleB = samplePlaybackAt(currentView.runB, cursorS);
-
-  updateSvgPlayhead();
-  updateBufferTank(tankAWave, tankAVal, sampleA.bufferS);
-  updateBufferTank(tankBWave, tankBVal, sampleB.bufferS);
-  drawPreview(previewCanvasA, previewWrapA, previewMetaA, sampleA, wallMs);
-  drawPreview(previewCanvasB, previewWrapB, previewMetaB, sampleB, wallMs);
-  updateCursorReadout(sampleA, sampleB);
-}
-
-function runSimulation() {
-  stopPlayback();
-  setRunDirty(false);
-
-  const clipKey = clipSelect.value;
-  const traceKey = traceSelect.value;
-  const policyAKey = policyASelect.value;
-  const policyBKey = policyBSelect.value;
-  const deviceKey = deviceSelect.value;
-
-  const rawClip = clips[clipKey];
-  const trace = traces.get(traceKey);
-  const policyA = POLICIES.get(policyAKey);
-  const policyB = POLICIES.get(policyBKey);
-  const deviceProfile = DEVICE_PROFILES[deviceKey];
-
-  syncAllControlUis();
-
-  if (!rawClip || !trace || !policyA || !policyB || !deviceProfile) {
-    showEmptyState("Select a valid clip, network trace, device profile, and policies.");
-    setStatus("Select a valid clip, network trace, device profile, and policies.", true);
-    return;
-  }
-
-  if (rawClip.segments.length === 0) {
-    showEmptyState(`Clip "${clipKey}" has 0 segments to simulate.`);
-    setStatus(`Clip "${clipKey}" has no segments.`, true);
-    return;
-  }
-
-  runBtn.disabled = true;
-  try {
-    const { clip: effectiveClip, qualitySource } = resolveClipQuality(rawClip, importedQualityTable);
-    if (importedQualityTable) {
-      setVmafStatus(
-        qualitySource === "imported VMAF"
-          ? `Quality scores: imported VMAF (${importedQualityFilename}) for "${clipKey}".`
-          : `Quality scores: proxy ("${importedQualityFilename}" incomplete for "${clipKey}"; fell back to proxy).`
-      );
-    } else {
-      setVmafStatus("Quality scores: proxy");
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    tr.className = "is-clickable";
+    if (r.clip === activeClip && r.trace === activeTrace && (r.policyId === activeA || r.policyId === activeB)) {
+      tr.classList.add("is-selected-pair");
     }
 
-    const simOpts = { maxLevel: deviceProfile.maxLevel };
-    const runA = simulate({ clip: effectiveClip, trace, policy: policyA.fn, options: simOpts });
-    const runB = simulate({ clip: effectiveClip, trace, policy: policyB.fn, options: simOpts });
-
-    const duration = Math.max(1, Math.ceil(Math.max(runA.ended_at, runB.ended_at)));
-    const events = collectEvents(runA, runB);
-    currentView = { clipKey, traceKey, trace, runA, runB, duration, events };
-    cursorS = 0;
-    slider.max = String(duration);
-    slider.value = "0";
-
-    emptyStateEl.hidden = true;
-    resultsEl.hidden = false;
-    playBtn.disabled = false;
-    pauseBtn.disabled = true;
-
-    renderSummary(runA, runB, policyA, policyB, deviceProfile, qualitySource);
-    drawTimeline(true);
-    renderAtCursor();
-    renderCompareView(deviceProfile);
-
-    setStatus(
-      `Simulated ${runA.steps.length} segments of "${clipKey}" on "${traceKey}" (${deviceProfile.label}, ${qualitySource}).`
-    );
-    saveSelection({
-      clip: clipKey,
-      trace: traceKey,
-      policyA: policyAKey,
-      policyB: policyBKey,
-      device: deviceKey,
-    });
-  } catch (error) {
-    showEmptyState(`Simulation error: ${error.message}`);
-    setStatus(`Simulation failed: ${error.message}`, true);
-  } finally {
-    runBtn.disabled = false;
-  }
-}
-
-async function processTraceFile(file) {
-  if (!file) return;
-  stopPlayback();
-  try {
-    const text = await file.text();
-    const parsed = parseTrace(text);
-    for (const clip of Object.values(clips)) {
-      if (clip.segments.length > 0) {
-        simulate({ clip, trace: parsed, policy: baseline });
-      }
-    }
-    uploadedTraceCount += 1;
-    const key = `upload:${uploadedTraceCount}`;
-    const displayName = `Uploaded: ${file.name}`;
-    traces.set(key, parsed);
-    traceSelect.add(new Option(displayName, key));
-    traceSelect.value = key;
-    renderTraceCards();
-    setUploadStatus(`Loaded "${file.name}" (${parsed.times.length} samples).`);
-    runSimulation();
-  } catch (error) {
-    setUploadStatus(`Invalid CSV "${file.name}": ${error.message}`, true);
-  }
-}
-
-async function processVmafFile(file) {
-  if (!file) return;
-  stopPlayback();
-  try {
-    const text = await file.text();
-    const parsedTable = parseQualityTableCsv(text);
-    importedQualityTable = parsedTable;
-    importedQualityFilename = file.name;
-    vmafClearBtn.hidden = false;
-    setVmafStatus(`Imported quality table "${file.name}".`);
-    runSimulation();
-  } catch (error) {
-    setVmafStatus(`Invalid quality CSV "${file.name}": ${error.message}`, true);
-  }
-}
-
-function wireDropzone(dropzone, fileHandler) {
-  dropzone.addEventListener("dragover", (event) => {
-    event.preventDefault();
-    dropzone.classList.add("is-dragover");
-  });
-  dropzone.addEventListener("dragleave", () => {
-    dropzone.classList.remove("is-dragover");
-  });
-  dropzone.addEventListener("drop", (event) => {
-    event.preventDefault();
-    dropzone.classList.remove("is-dragover");
-    const file = event.dataTransfer?.files?.[0];
-    if (file) fileHandler(file);
-  });
-}
-
-function handleClearVmaf() {
-  importedQualityTable = null;
-  importedQualityFilename = "";
-  vmafClearBtn.hidden = true;
-  setVmafStatus("Quality scores: proxy");
-  runSimulation();
-}
-
-function handleExportCompareCsv() {
-  if (!compareRows.length) return;
-  const csv = formatCompareCsv(compareRows);
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `smart-streaming-compare-${deviceSelect.value}.csv`;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function setupTimelineInteractions() {
-  const getCoords = (event) => {
-    const rect = timelineSvg.getBoundingClientRect();
-    return {
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
+    const addCell = (txt) => {
+      const td = document.createElement("td");
+      td.textContent = txt;
+      tr.appendChild(td);
+      return td;
     };
+
+    addCell(r.policyLabel);
+    addCell(r.clip);
+    addCell(r.trace);
+    addCell(r.qualitySource);
+
+    // Mean quality micro-bar
+    const qTd = document.createElement("td");
+    const qWrap = document.createElement("span");
+    qWrap.className = "micro-bar-wrap";
+    const qTxt = document.createElement("span");
+    qTxt.textContent = formatNumber(r.quality, 2);
+    const qBar = document.createElement("span");
+    qBar.className = "micro-bar";
+    const qFill = document.createElement("span");
+    qFill.className = "micro-bar-fill";
+    qFill.style.width = `${Math.min(100, Math.max(2, r.quality)).toFixed(0)}%`;
+    qBar.appendChild(qFill);
+    qWrap.append(qTxt, qBar);
+    qTd.appendChild(qWrap);
+    tr.appendChild(qTd);
+
+    addCell(formatNumber(r.transferredMb, 2));
+    addCell(formatNumber(r.qualityPerMb, 3));
+    addCell(formatNumber(r.startupS, 2));
+    addCell(String(r.stallCount));
+    addCell(formatNumber(r.totalStallS, 2));
+
+    // Stalled (%) micro-bar
+    const sTd = document.createElement("td");
+    const sWrap = document.createElement("span");
+    sWrap.className = "micro-bar-wrap";
+    const sPct = r.rebufferRatio * 100;
+    const sTxt = document.createElement("span");
+    sTxt.textContent = `${formatNumber(sPct, 2)}%`;
+    const sBar = document.createElement("span");
+    sBar.className = "micro-bar";
+    const sFill = document.createElement("span");
+    sFill.className = "micro-bar-fill micro-bar-stall";
+    sFill.style.width = `${Math.min(100, sPct * 5).toFixed(0)}%`;
+    sBar.appendChild(sFill);
+    sWrap.append(sTxt, sBar);
+    sTd.appendChild(sWrap);
+    tr.appendChild(sTd);
+
+    addCell(String(r.qualitySwitches));
+
+    tr.addEventListener("click", () => {
+      clipSelect.value = r.clip;
+      if (state.traces.has(r.trace)) traceSelect.value = r.trace;
+      policyBSelect.value = r.policyId;
+      syncControlsUI();
+      runSimulation(true);
+    });
+
+    compareBody.appendChild(tr);
+  }
+}
+
+function updateCompareMatrix(deviceProfile, dataCapMb) {
+  const activeTraces = new Map();
+  for (const [name, tr] of state.traces.entries()) {
+    activeTraces.set(
+      name,
+      state.dropOverride && state.dropOverride.baseName === name ? state.dropOverride.trace : tr
+    );
+  }
+
+  const matrixPolicies = [...POLICIES.values()].map((spec) => ({
+    id: spec.id,
+    label: spec.label,
+    fn: spec.fn,
+    createPolicy: spec.isLava
+      ? ({ clip, deviceProfile: dev }) =>
+          createLavaController({
+            mode: spec.lavaMode,
+            dataCapMb,
+            totalSegments: clip.segments.length,
+            deviceMaxLevel: dev.maxLevel,
+          })
+      : undefined,
+  }));
+
+  state.compareRows = buildCompareMatrix({
+    clips: state.clips,
+    traces: activeTraces,
+    policies: matrixPolicies,
+    deviceProfile,
+    qualityTable: state.qualityTable,
+    maxBuffer: MAX_BUFFER,
+  });
+
+  const capStr = dataCapMb ? ` · Data Cap ${dataCapMb.toFixed(0)} MB` : "";
+  compareSubtitle.textContent = `${state.compareRows.length} simulations (${deviceProfile.label}, MAX_BUFFER ${MAX_BUFFER.toFixed(0)}s${capStr}) · Click any row to load into Studio`;
+  renderCompareFilters();
+  renderCompareTable();
+}
+
+function runSimulation(animateCurves = true) {
+  stopPlayback();
+
+  const clipName = clipSelect.value;
+  const traceName = traceSelect.value;
+  const rawClip = state.clips[clipName];
+  const trace = getEffectiveTrace();
+  const policyA = POLICIES.get(policyASelect.value);
+  const policyB = POLICIES.get(policyBSelect.value);
+  const deviceProfile = DEVICE_PROFILES[deviceSelect.value] ?? DEVICE_PROFILES.tv;
+  const dataCapMb = getParsedDataCapMb();
+
+  if (!rawClip || !trace || !policyA || !policyB) {
+    showEmptyState("Select a valid clip, network trace, and two policies to run the simulation.");
+    return;
+  }
+
+  const { clip: effectiveClip, qualitySource } = resolveClipQuality(rawClip, state.qualityTable);
+
+  try {
+    const instA = instantiatePolicy(policyA, effectiveClip, deviceProfile, dataCapMb);
+    const instB = instantiatePolicy(policyB, effectiveClip, deviceProfile, dataCapMb);
+
+    const runA = simulate({
+      clip: effectiveClip,
+      trace,
+      policy: instA.fn,
+      options: { maxLevel: deviceProfile.maxLevel, maxBuffer: MAX_BUFFER },
+    });
+    const runB = simulate({
+      clip: effectiveClip,
+      trace,
+      policy: instB.fn,
+      options: { maxLevel: deviceProfile.maxLevel, maxBuffer: MAX_BUFFER },
+    });
+
+    const statsA = computePlaybackStats(runA);
+    const statsB = computePlaybackStats(runB);
+    const explanationsA = instA.controller ? instA.controller.explainAll() : null;
+    const explanationsB = instB.controller ? instB.controller.explainAll() : null;
+
+    const durationS = Math.max(runA.ended_at, runB.ended_at, effectiveClip.segments.length * SECONDS);
+    state.durationS = durationS;
+    state.animateCurves = animateCurves;
+    state.lastRun = {
+      clip: effectiveClip,
+      traceName,
+      trace,
+      policyA,
+      policyB,
+      deviceProfile,
+      dataCapMb,
+      qualitySource,
+      runA,
+      runB,
+      statsA,
+      statsB,
+      sumA: runA.summary,
+      sumB: runB.summary,
+      lavaCtrlA: instA.controller,
+      lavaCtrlB: instB.controller,
+      explanationsA,
+      explanationsB,
+      durationS,
+    };
+
+    // Update labels & badges
+    qualitySourceBadge.textContent = qualitySource === "imported VMAF" ? "imported VMAF" : "proxy";
+    deviceBadge.textContent = deviceProfile.label;
+    summaryLabelA.textContent = `A: ${policyA.short}`;
+    summaryLabelB.textContent = `B: ${policyB.short}`;
+    if (dataCapMb) {
+      capActiveBadge.hidden = false;
+      capActiveBadge.textContent = `LAVA Cap: ${dataCapMb.toFixed(0)} MB`;
+    } else {
+      capActiveBadge.hidden = true;
+    }
+
+    colAHeader.textContent = `A: ${policyA.short}`;
+    colBHeader.textContent = `B: ${policyB.short}`;
+    previewTitleA.textContent = `A: ${policyA.short}`;
+    previewTitleB.textContent = `B: ${policyB.short}`;
+    legendA.textContent = policyA.short;
+    legendB.textContent = policyB.short;
+    deviceBezel.dataset.device = deviceProfile.id;
+    bezelCapLabel.textContent = `${deviceProfile.id.toUpperCase()} · ${LEVELS[deviceProfile.maxLevel]} kbps cap`;
+
+    timeSlider.min = "0";
+    timeSlider.max = durationS.toFixed(2);
+    timeSlider.value = "0";
+
+    hideEmptyState();
+    renderSummaryCards(state.lastRun);
+    renderSummaryTable(state.lastRun);
+    renderAutomatedInsights(state.lastRun);
+    updateCompareMatrix(deviceProfile, dataCapMb);
+    renderScatterPlot(state.lastRun);
+    drawTimelineChart(state.lastRun);
+    updateCursor(0);
+    markDirty(false);
+    saveSelection();
+
+    const dropNote = state.dropOverride ? " (tunnel drop active)" : "";
+    const capNote = dataCapMb ? `, cap ${dataCapMb} MB` : "";
+    setStatus(
+      `Ready: ${clipName} × ${traceName}${dropNote} (${policyA.short} vs ${policyB.short}, ${deviceProfile.id}${capNote}) · quality: ${qualitySource}.`
+    );
+  } catch (err) {
+    showEmptyState(`Simulation error: ${err?.message ?? String(err)}`);
+    setStatus(`Simulation failed: ${err?.message ?? String(err)}`, true);
+  }
+}
+
+function jumpToNextEvent(direction) {
+  if (!state.lastRun) return;
+  const run = state.lastRun;
+  const times = [];
+  for (const steps of [run.runA.steps, run.runB.steps]) {
+    let prev = null;
+    for (const s of steps) {
+      if (s.stall_s > 0) times.push(s.finished_at);
+      else if (prev !== null && s.level !== prev) times.push(s.started_at);
+      prev = s.level;
+    }
+  }
+  const unique = [...new Set(times.map((t) => Number(t.toFixed(2))))].sort((a, b) => a - b);
+  if (unique.length === 0) return;
+
+  stopPlayback();
+  if (direction > 0) {
+    const next = unique.find((t) => t > state.cursorS + 0.15) ?? unique[0];
+    updateCursor(next);
+  } else {
+    const prevList = unique.filter((t) => t < state.cursorS - 0.15);
+    updateCursor(prevList.length ? prevList[prevList.length - 1] : unique[unique.length - 1]);
+  }
+}
+
+function jumpToKeyDifference() {
+  if (!state.lastRun) return;
+  const run = state.lastRun;
+  let bestIdx = 0;
+  let bestScore = -1;
+  for (let i = 0; i < run.clip.segments.length; i += 1) {
+    const sa = run.runA.steps[i];
+    const sb = run.runB.steps[i];
+    if (!sa || !sb) continue;
+    const stallDelta = Math.abs(sa.stall_s - sb.stall_s) * 20;
+    const levelDelta = Math.abs(sa.level - sb.level) * 5;
+    const score = stallDelta + levelDelta;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  seekToSegment(bestIdx);
+}
+
+function handleTraceCsvFile(file) {
+  if (!file) return;
+  if (file.size === 0) {
+    uploadStatus.textContent = "Trace error: uploaded file is empty.";
+    uploadStatus.classList.add("is-error");
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const text = String(reader.result ?? "");
+      const trace = parseTrace(text);
+      const name = file.name.replace(/\.csv$/i, "").trim() || "custom-trace";
+      if (state.customTraceName && state.customTraceName !== name) {
+        state.traces.delete(state.customTraceName);
+      }
+      state.customTraceName = name;
+      state.traces.set(name, trace);
+      populateSelects();
+      traceSelect.value = name;
+      clearTunnelDrop();
+      syncControlsUI();
+      uploadStatus.textContent = `Loaded custom trace '${name}' (${trace.times.length} rows).`;
+      uploadStatus.classList.remove("is-error");
+      runSimulation(true);
+    } catch (err) {
+      uploadStatus.textContent = `Trace error: ${err?.message ?? String(err)}`;
+      uploadStatus.classList.add("is-error");
+    }
+  };
+  reader.onerror = () => {
+    uploadStatus.textContent = "Trace error: could not read file.";
+    uploadStatus.classList.add("is-error");
+  };
+  reader.readAsText(file);
+}
+
+function handleVmafCsvFile(file) {
+  if (!file) return;
+  if (file.size === 0) {
+    vmafStatus.textContent = "Quality error: uploaded VMAF CSV is empty.";
+    vmafStatus.classList.add("is-error");
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const text = String(reader.result ?? "");
+      const table = parseQualityTableCsv(text);
+      state.qualityTable = table;
+      state.qualityTableName = file.name;
+      vmafClearBtn.hidden = false;
+      vmafStatus.textContent = `Loaded VMAF table '${file.name}' (${table.size} rows).`;
+      vmafStatus.classList.remove("is-error");
+      runSimulation(true);
+    } catch (err) {
+      vmafStatus.textContent = `Quality error: ${err?.message ?? String(err)}`;
+      vmafStatus.classList.add("is-error");
+    }
+  };
+  reader.onerror = () => {
+    vmafStatus.textContent = "Quality error: could not read VMAF file.";
+    vmafStatus.classList.add("is-error");
+  };
+  reader.readAsText(file);
+}
+
+function setupDropzone(zoneEl, onFile) {
+  zoneEl.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+    zoneEl.classList.add("is-dragover");
+  });
+  zoneEl.addEventListener("dragleave", () => {
+    zoneEl.classList.remove("is-dragover");
+  });
+  zoneEl.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    zoneEl.classList.remove("is-dragover");
+    const file = ev.dataTransfer?.files?.[0];
+    if (file) onFile(file);
+  });
+}
+
+function wireEvents() {
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    runSimulation(true);
+  });
+
+  // Explicit change listeners on all 5 synced selects (also cancels & reruns cleanly)
+  clipSelect.addEventListener("change", () => {
+    stopPlayback();
+    syncControlsUI();
+    runSimulation(true);
+  });
+  traceSelect.addEventListener("change", () => {
+    stopPlayback();
+    if (state.dropOverride && state.dropOverride.baseName !== traceSelect.value) {
+      clearTunnelDrop();
+    }
+    syncControlsUI();
+    runSimulation(true);
+  });
+  policyASelect.addEventListener("change", () => {
+    stopPlayback();
+    syncControlsUI();
+    runSimulation(true);
+  });
+  policyBSelect.addEventListener("change", () => {
+    stopPlayback();
+    syncControlsUI();
+    runSimulation(true);
+  });
+  deviceSelect.addEventListener("change", () => {
+    stopPlayback();
+    syncControlsUI();
+    runSimulation(true);
+  });
+
+  dataCapInput.addEventListener("change", () => {
+    syncCapChipStates();
+    syncPresetStates();
+    runSimulation(true);
+  });
+  dataCapInput.addEventListener("input", () => {
+    syncCapChipStates();
+    syncPresetStates();
+    markDirty(true);
+  });
+
+  for (const btn of capChips) {
+    btn.addEventListener("click", () => {
+      dataCapInput.value = btn.dataset.cap ?? "";
+      syncCapChipStates();
+      syncPresetStates();
+      runSimulation(true);
+    });
+  }
+
+  for (const btn of presetButtons) {
+    btn.addEventListener("click", () => {
+      const preset = DEMO_PRESETS[btn.dataset.preset];
+      if (!preset) return;
+      stopPlayback();
+      clearTunnelDrop();
+      if (state.clips[preset.clip]) clipSelect.value = preset.clip;
+      if (state.traces.has(preset.trace)) traceSelect.value = preset.trace;
+      policyASelect.value = preset.policyA;
+      policyBSelect.value = preset.policyB;
+      deviceSelect.value = preset.device;
+      dataCapInput.value = preset.dataCapMb;
+      syncControlsUI();
+      runSimulation(true);
+    });
+  }
+
+  injectDropBtn.addEventListener("click", () => {
+    const dur = Math.max(80, state.durationS || 120);
+    const startS = Math.round(dur * 0.25);
+    applyTunnelDrop(startS, startS + 40);
+  });
+
+  clearDropBtn.addEventListener("click", () => {
+    clearTunnelDrop();
+    runSimulation(true);
+  });
+
+  traceUpload.addEventListener("change", () => {
+    handleTraceCsvFile(traceUpload.files?.[0]);
+  });
+  vmafUpload.addEventListener("change", () => {
+    handleVmafCsvFile(vmafUpload.files?.[0]);
+  });
+  vmafClearBtn.addEventListener("click", () => {
+    state.qualityTable = null;
+    state.qualityTableName = "";
+    vmafUpload.value = "";
+    vmafClearBtn.hidden = true;
+    vmafStatus.textContent = "Quality scores: proxy";
+    vmafStatus.classList.remove("is-error");
+    runSimulation(true);
+  });
+
+  setupDropzone(traceDropzone, handleTraceCsvFile);
+  setupDropzone(vmafDropzone, handleVmafCsvFile);
+
+  // Preview Wipe / Dual
+  const setPreviewMode = (mode) => {
+    state.previewMode = mode;
+    previewStage.classList.toggle("mode-wipe", mode === "wipe");
+    previewStage.classList.toggle("mode-dual", mode === "dual");
+    modeWipeBtn.setAttribute("aria-pressed", String(mode === "wipe"));
+    modeDualBtn.setAttribute("aria-pressed", String(mode === "dual"));
+  };
+  modeWipeBtn.addEventListener("click", () => setPreviewMode("wipe"));
+  modeDualBtn.addEventListener("click", () => setPreviewMode("dual"));
+  wipeSlider.addEventListener("input", () => {
+    previewStage.style.setProperty("--wipe-pct", `${wipeSlider.value}%`);
+  });
+
+  // Playback Transport
+  playBtn.addEventListener("click", startPlayback);
+  pauseBtn.addEventListener("click", stopPlayback);
+  prevEventBtn.addEventListener("click", () => jumpToNextEvent(-1));
+  nextEventBtn.addEventListener("click", () => jumpToNextEvent(1));
+  jumpDiffBtn.addEventListener("click", jumpToKeyDifference);
+
+  for (const btn of speedButtons) {
+    btn.addEventListener("click", () => {
+      state.speed = Number(btn.dataset.speed) || 1;
+      for (const b of speedButtons) {
+        b.setAttribute("aria-pressed", String(b === btn));
+      }
+    });
+  }
+
+  timeSlider.addEventListener("input", () => {
+    stopPlayback();
+    updateCursor(Number(timeSlider.value) || 0);
+  });
+
+  prevSegBtn.addEventListener("click", () => {
+    if (!state.lastRun) return;
+    seekToSegment(activeSegmentIndexAt(state.lastRun, state.cursorS) - 1);
+  });
+  nextSegBtn.addEventListener("click", () => {
+    if (!state.lastRun) return;
+    seekToSegment(activeSegmentIndexAt(state.lastRun, state.cursorS) + 1);
+  });
+
+  // Scatter toggle
+  scatterToggleBtn.addEventListener("click", () => {
+    const show = scatterPanel.hidden;
+    scatterPanel.hidden = !show;
+    scatterToggleBtn.setAttribute("aria-expanded", String(show));
+    scatterToggleBtn.textContent = show ? "Hide Quality vs. Data Scatter" : "Show Quality vs. Data Scatter";
+  });
+
+  // Compare Matrix Sorting & Export
+  for (const btn of sortButtons) {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.sort;
+      if (state.matrixSort.key === key) {
+        state.matrixSort.dir = state.matrixSort.dir === "asc" ? "desc" : "asc";
+      } else {
+        state.matrixSort = { key, dir: "asc" };
+      }
+      renderCompareTable();
+    });
+  }
+
+  exportCsvBtn.addEventListener("click", () => {
+    const csvText = formatCompareCsv(getSortedFilteredCompareRows());
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `lava-compare-${deviceSelect.value}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  // Interactive Timeline Scrubbing & Bandwidth Drop Brush
+  brushModeBtn.addEventListener("click", () => {
+    state.brushMode = !state.brushMode;
+    brushModeBtn.setAttribute("aria-pressed", String(state.brushMode));
+  });
+
+  const timeFromPointer = (ev) => {
+    if (!state.timelineLayout) return 0;
+    const rect = timelineSvg.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const { padL, plotW, duration } = state.timelineLayout;
+    const frac = Math.max(0, Math.min(1, (x - padL) / Math.max(1, plotW)));
+    return frac * duration;
   };
 
-  timelineSvg.addEventListener("pointerdown", (event) => {
-    if (!timelineLayout || !currentView) return;
-    const { x, y } = getCoords(event);
-    const t = timelineLayout.timeAtX(x);
-    const inBandwidthTrack =
-      y >= timelineLayout.trackTop(0) &&
-      y <= timelineLayout.trackTop(0) + timelineLayout.trackHeight;
-
-    if ((isPaintMode || event.shiftKey) && inBandwidthTrack) {
-      dragKind = "paint";
-      paintStartT = t;
-      paintEndT = t;
-    } else {
-      dragKind = "scrub";
-      cursorS = t;
-      slider.value = cursorS.toFixed(2);
-      renderAtCursor();
+  timelineSvg.addEventListener("pointerdown", (ev) => {
+    if (!state.lastRun) return;
+    timelineSvg.setPointerCapture?.(ev.pointerId);
+    const t = timeFromPointer(ev);
+    if (state.brushMode) {
+      state.brushDragStartX = t;
+      return;
     }
-    timelineSvg.setPointerCapture?.(event.pointerId);
+    stopPlayback();
+    updateCursor(t);
   });
 
-  timelineSvg.addEventListener("pointermove", (event) => {
-    if (!timelineLayout || !currentView) return;
-    const { x, y } = getCoords(event);
-    const t = timelineLayout.timeAtX(x);
-
-    if (dragKind === "scrub") {
-      cursorS = t;
-      slider.value = cursorS.toFixed(2);
-      renderAtCursor();
-    } else if (dragKind === "paint") {
-      paintEndT = t;
-      const x0 = timelineLayout.x(Math.min(paintStartT, paintEndT));
-      const x1 = timelineLayout.x(Math.max(paintStartT, paintEndT));
+  timelineSvg.addEventListener("pointermove", (ev) => {
+    if (!state.lastRun || !state.timelineLayout) return;
+    const t = timeFromPointer(ev);
+    if (state.brushMode && state.brushDragStartX !== null) {
+      const { padL, plotW, duration, trackStarts, trackH } = state.timelineLayout;
+      const x1 = padL + (Math.min(state.brushDragStartX, t) / Math.max(1, duration)) * plotW;
+      const x2 = padL + (Math.max(state.brushDragStartX, t) / Math.max(1, duration)) * plotW;
       svgBrush.replaceChildren(
-        svgEl("rect", {
-          x: x0,
-          y: timelineLayout.trackTop(0),
-          width: Math.max(2, x1 - x0),
-          height: timelineLayout.trackHeight,
-          fill: "rgba(251, 113, 133, 0.25)",
-          stroke: "#fb7185",
-          "stroke-dasharray": "4 2",
+        createSvgEl("rect", {
+          x: x1.toFixed(1),
+          y: trackStarts[0],
+          width: Math.max(4, x2 - x1).toFixed(1),
+          height: trackH,
+          fill: "rgba(239, 68, 68, 0.25)",
+          stroke: "#ef4444",
+          "stroke-dasharray": "4 3",
         })
       );
+      return;
     }
 
-    // Hover tooltip
-    const sA = samplePlaybackAt(currentView.runA, t);
-    const sB = samplePlaybackAt(currentView.runB, t);
-    const net = currentView.trace.rateAt(t);
-    timelineTooltip.textContent =
-      `t=${t.toFixed(1)}s | Net ${net.toFixed(0)}k\nA: ${LEVELS[sA.playingStep?.level ?? 0]}k · buf ${sA.bufferS.toFixed(1)}s${sA.isStalling ? " [STALL]" : ""}\nB: ${LEVELS[sB.playingStep?.level ?? 0]}k · buf ${sB.bufferS.toFixed(1)}s${sB.isStalling ? " [STALL]" : ""}`;
-    timelineTooltip.style.whiteSpace = "pre";
-    timelineTooltip.style.left = `${Math.min(timelineLayout.width - 248, Math.max(8, x + 12))}px`;
-    timelineTooltip.style.top = `${Math.max(8, y - 48)}px`;
+    if (ev.buttons === 1 && !state.brushMode) {
+      updateCursor(t);
+    }
+
+    const sA = sampleCursor(state.lastRun.runA, state.lastRun.trace, t);
+    const sB = sampleCursor(state.lastRun.runB, state.lastRun.trace, t);
     timelineTooltip.hidden = false;
+    timelineTooltip.replaceChildren();
+    for (const txt of [
+      `Time: ${t.toFixed(1)} s · Net: ${Math.round(sA.net_kbps)} kbps`,
+      `A (${state.lastRun.policyA.short}): ${sA.bitrate_kbps ?? "—"}k · Buf ${formatNumber(sA.buffer_s, 1)}s`,
+      `B (${state.lastRun.policyB.short}): ${sB.bitrate_kbps ?? "—"}k · Buf ${formatNumber(sB.buffer_s, 1)}s`,
+    ]) {
+      const span = document.createElement("span");
+      span.className = "tooltip-line";
+      span.textContent = txt;
+      timelineTooltip.appendChild(span);
+    }
+    const rect = chartFrame.getBoundingClientRect();
+    const tipX = Math.min(rect.width - 210, Math.max(12, ev.clientX - rect.left + 12));
+    const tipY = Math.max(12, ev.clientY - rect.top - 58);
+    timelineTooltip.style.left = `${tipX}px`;
+    timelineTooltip.style.top = `${tipY}px`;
   });
 
-  timelineSvg.addEventListener("pointerup", () => {
-    if (dragKind === "paint") {
-      svgBrush.replaceChildren();
-      const s = Math.min(paintStartT, paintEndT);
-      const e = Math.max(paintStartT, paintEndT);
-      if (e - s >= 1) {
-        applyPaintedDrop(s, e, 300);
-      }
-      isPaintMode = false;
+  timelineSvg.addEventListener("pointerup", (ev) => {
+    if (state.brushMode && state.brushDragStartX !== null) {
+      const endT = timeFromPointer(ev);
+      const startT = state.brushDragStartX;
+      state.brushDragStartX = null;
+      state.brushMode = false;
       brushModeBtn.setAttribute("aria-pressed", "false");
-      timelineSvg.classList.remove("is-paint-mode");
+      svgBrush.replaceChildren();
+      applyTunnelDrop(startT, endT);
     }
-    dragKind = null;
   });
 
   timelineSvg.addEventListener("pointerleave", () => {
     timelineTooltip.hidden = true;
   });
-}
 
-function setupSpotlightTracker() {
-  if (prefersReducedMotion()) return;
-  let pending = false;
-  let lastEvent = null;
-  document.addEventListener("pointermove", (event) => {
-    lastEvent = event;
-    if (pending) return;
-    pending = true;
-    requestAnimationFrame(() => {
-      pending = false;
-      if (!lastEvent) return;
-      for (const el of document.querySelectorAll(".spotlight-card")) {
-        const rect = el.getBoundingClientRect();
-        if (
-          lastEvent.clientX >= rect.left - 80 &&
-          lastEvent.clientX <= rect.right + 80 &&
-          lastEvent.clientY >= rect.top - 80 &&
-          lastEvent.clientY <= rect.bottom + 80
-        ) {
-          el.style.setProperty("--mouse-x", `${lastEvent.clientX - rect.left}px`);
-          el.style.setProperty("--mouse-y", `${lastEvent.clientY - rect.top}px`);
-        }
+  // Keyboard shortcuts
+  document.addEventListener("keydown", (ev) => {
+    const tag = ev.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (ev.code === "Space") {
+      ev.preventDefault();
+      if (state.playing) stopPlayback();
+      else startPlayback();
+    } else if (ev.code === "ArrowRight") {
+      ev.preventDefault();
+      if (state.lastRun) seekToSegment(activeSegmentIndexAt(state.lastRun, state.cursorS) + 1);
+    } else if (ev.code === "ArrowLeft") {
+      ev.preventDefault();
+      if (state.lastRun) seekToSegment(activeSegmentIndexAt(state.lastRun, state.cursorS) - 1);
+    } else if (ev.key === "1" || ev.key === "2" || ev.key === "3") {
+      const map = { "1": 1, "2": 4, "3": 16 };
+      state.speed = map[ev.key];
+      for (const b of speedButtons) {
+        b.setAttribute("aria-pressed", String(Number(b.dataset.speed) === state.speed));
       }
+    }
+  });
+
+  // Spotlight radial border tracking
+  let pointerPending = false;
+  document.addEventListener("pointermove", (ev) => {
+    if (pointerPending || prefersReducedMotion()) return;
+    pointerPending = true;
+    requestAnimationFrame(() => {
+      document.documentElement.style.setProperty("--mouse-x", `${ev.clientX}px`);
+      document.documentElement.style.setProperty("--mouse-y", `${ev.clientY}px`);
+      pointerPending = false;
     });
   });
-}
 
-function setSpeed(speed) {
-  playbackSpeed = speed;
-  for (const btn of speedButtons) {
-    btn.setAttribute("aria-pressed", String(Number(btn.dataset.speed) === speed));
-  }
+  // Redraw timeline cleanly on window resize
+  let resizeTimer = null;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (state.lastRun) drawTimelineChart(state.lastRun);
+    }, 80);
+  });
 }
 
 async function init() {
-  runBtn.disabled = true;
-  playBtn.disabled = true;
-  pauseBtn.disabled = true;
-
   try {
-    const [clipsJson, ...traceTexts] = await Promise.all([
-      fetchText("../data/clips.json"),
-      ...BUNDLED_TRACES.map((name) => fetchText(`../data/traces/${name}.csv`)),
+    const [clipsRes, ...traceResList] = await Promise.all([
+      fetch("../data/clips.json"),
+      ...BUNDLED_TRACES.map((name) => fetch(`../data/traces/${name}.csv`)),
     ]);
 
-    clips = parseClips(clipsJson);
-    BUNDLED_TRACES.forEach((name, index) => {
-      traces.set(name, parseTrace(traceTexts[index]));
-    });
+    if (!clipsRes.ok) {
+      throw new Error(`Failed to fetch clips.json (HTTP ${clipsRes.status})`);
+    }
+    const clipsText = await clipsRes.text();
+    state.clips = parseClips(clipsText);
+
+    for (let i = 0; i < BUNDLED_TRACES.length; i += 1) {
+      const name = BUNDLED_TRACES[i];
+      const res = traceResList[i];
+      if (!res.ok) {
+        throw new Error(`Failed to fetch traces/${name}.csv (HTTP ${res.status})`);
+      }
+      state.traces.set(name, parseTrace(await res.text()));
+    }
+
+    populateSelects();
 
     const saved = await loadSavedSelection();
-
-    const clipItems = Object.keys(clips).map((name) => ({ value: name, label: name }));
-    populateSelect(clipSelect, clipItems, saved?.clip ?? "football");
-    renderPillGroup(clipPills, clipSelect, clipItems);
-
-    populateSelect(
-      traceSelect,
-      BUNDLED_TRACES.map((name) => ({ value: name, label: name })),
-      saved?.trace ?? "mobile"
-    );
-    renderTraceCards();
-
-    const policyItems = [...POLICIES.entries()].map(([value, { short }]) => ({ value, label: short }));
-    populateSelect(policyASelect, policyItems, saved?.policyA ?? "baseline");
-    renderPillGroup(policyAPills, policyASelect, policyItems);
-
-    populateSelect(policyBSelect, policyItems, saved?.policyB ?? "adaptive");
-    renderPillGroup(policyBPills, policyBSelect, policyItems);
-
-    const deviceItems = Object.values(DEVICE_PROFILES).map(({ id }) => ({
-      value: id,
-      label: id.toUpperCase(),
-    }));
-    populateSelect(deviceSelect, deviceItems, saved?.device ?? "tv");
-    renderPillGroup(devicePills, deviceSelect, deviceItems);
-
-    runBtn.disabled = false;
-    runSimulation();
-  } catch (error) {
-    showEmptyState(`Could not load simulator data: ${error.message}`);
-    setStatus(`Could not initialize simulator: ${error.message}`, true);
-  }
-}
-
-form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  runSimulation();
-});
-
-clipSelect.addEventListener("change", runSimulation);
-traceSelect.addEventListener("change", runSimulation);
-policyASelect.addEventListener("change", runSimulation);
-policyBSelect.addEventListener("change", runSimulation);
-deviceSelect.addEventListener("change", runSimulation);
-
-traceUpload.addEventListener("change", (event) => {
-  processTraceFile(event.target.files?.[0]);
-  traceUpload.value = "";
-});
-vmafUpload.addEventListener("change", (event) => {
-  processVmafFile(event.target.files?.[0]);
-  vmafUpload.value = "";
-});
-wireDropzone(traceDropzone, processTraceFile);
-wireDropzone(vmafDropzone, processVmafFile);
-vmafClearBtn.addEventListener("click", handleClearVmaf);
-
-injectDropBtn.addEventListener("click", () => {
-  const dur = currentView?.duration ?? 120;
-  const start = Math.min(40, Math.max(8, Math.round(dur * 0.25)));
-  applyPaintedDrop(start, start + 16, 300);
-});
-clearDropBtn.addEventListener("click", handleClearDrop);
-
-brushModeBtn.addEventListener("click", () => {
-  isPaintMode = !isPaintMode;
-  brushModeBtn.setAttribute("aria-pressed", String(isPaintMode));
-  timelineSvg.classList.toggle("is-paint-mode", isPaintMode);
-});
-
-modeWipeBtn.addEventListener("click", () => {
-  previewStage.classList.add("mode-wipe");
-  previewStage.classList.remove("mode-dual");
-  modeWipeBtn.setAttribute("aria-pressed", "true");
-  modeDualBtn.setAttribute("aria-pressed", "false");
-  renderAtCursor();
-});
-
-modeDualBtn.addEventListener("click", () => {
-  previewStage.classList.remove("mode-wipe");
-  previewStage.classList.add("mode-dual");
-  modeDualBtn.setAttribute("aria-pressed", "true");
-  modeWipeBtn.setAttribute("aria-pressed", "false");
-  renderAtCursor();
-});
-
-wipeSlider.addEventListener("input", () => {
-  previewStage.style.setProperty("--wipe-pct", `${wipeSlider.value}%`);
-});
-
-playBtn.addEventListener("click", startPlayback);
-pauseBtn.addEventListener("click", stopPlayback);
-prevEventBtn.addEventListener("click", () => jumpToEvent(-1));
-nextEventBtn.addEventListener("click", () => jumpToEvent(1));
-
-for (const btn of speedButtons) {
-  btn.addEventListener("click", () => {
-    const speed = Number(btn.dataset.speed);
-    if (Number.isFinite(speed) && speed > 0) setSpeed(speed);
-  });
-}
-
-slider.addEventListener("input", () => {
-  if (!currentView) return;
-  cursorS = Number(slider.value);
-  renderAtCursor();
-});
-
-scatterToggleBtn.addEventListener("click", () => {
-  const show = scatterPanel.hidden;
-  scatterPanel.hidden = !show;
-  scatterToggleBtn.setAttribute("aria-expanded", String(show));
-  scatterToggleBtn.textContent = show ? "Hide Quality vs. Data Scatter" : "Show Quality vs. Data Scatter";
-  if (show) renderScatterPlot();
-});
-
-for (const btn of sortButtons) {
-  btn.addEventListener("click", () => {
-    const key = btn.dataset.sort;
-    if (matrixSort.key === key) {
-      matrixSort.dir = matrixSort.dir === "asc" ? "desc" : "asc";
-    } else {
-      matrixSort.key = key;
-      matrixSort.dir = typeof compareRows[0]?.[key] === "string" ? "asc" : "desc";
+    clipSelect.value = saved?.clip && state.clips[saved.clip] ? saved.clip : Object.keys(state.clips).includes("animation") ? "animation" : Object.keys(state.clips)[0];
+    traceSelect.value = saved?.trace && state.traces.has(saved.trace) ? saved.trace : "mobile";
+    policyASelect.value = saved?.policyA && POLICIES.has(saved.policyA) ? saved.policyA : "baseline";
+    policyBSelect.value = saved?.policyB && POLICIES.has(saved.policyB) ? saved.policyB : "lava_balanced";
+    deviceSelect.value = saved?.device && DEVICE_PROFILES[saved.device] ? saved.device : "tv";
+    if (saved?.dataCapMb && Number(saved.dataCapMb) > 0) {
+      dataCapInput.value = saved.dataCapMb;
     }
-    renderCompareTableOnly();
-  });
+
+    syncControlsUI();
+    wireEvents();
+    runSimulation(true);
+  } catch (err) {
+    showEmptyState(`Initialization error: ${err?.message ?? String(err)}`);
+    setStatus(`Failed to initialize simulator: ${err?.message ?? String(err)}`, true);
+  }
 }
 
-exportCsvBtn.addEventListener("click", handleExportCompareCsv);
-
-document.addEventListener("keydown", (event) => {
-  const tag = event.target?.tagName;
-  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || tag === "BUTTON") return;
-  if (!currentView) return;
-
-  if (event.code === "Space") {
-    event.preventDefault();
-    if (isPlaying) stopPlayback();
-    else startPlayback();
-  } else if (event.code === "ArrowRight") {
-    event.preventDefault();
-    cursorS = Math.min(currentView.duration, cursorS + SECONDS);
-    slider.value = cursorS.toFixed(2);
-    renderAtCursor();
-  } else if (event.code === "ArrowLeft") {
-    event.preventDefault();
-    cursorS = Math.max(0, cursorS - SECONDS);
-    slider.value = cursorS.toFixed(2);
-    renderAtCursor();
-  } else if (event.key === "1") {
-    setSpeed(1);
-  } else if (event.key === "2") {
-    setSpeed(4);
-  } else if (event.key === "3") {
-    setSpeed(16);
-  }
-});
-
-const resizeObserver = new ResizeObserver(() => {
-  drawTimeline(false);
-  renderAtCursor();
-});
-resizeObserver.observe(chartFrame);
-resizeObserver.observe(previewCanvasA);
-resizeObserver.observe(previewCanvasB);
-window.addEventListener("resize", () => {
-  drawTimeline(false);
-  renderAtCursor();
-});
-
-setupTimelineInteractions();
-setupSpotlightTracker();
 init();

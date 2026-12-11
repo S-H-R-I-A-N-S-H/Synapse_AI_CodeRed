@@ -102,6 +102,14 @@ test("app/index.html is MV3 CSP-compliant with no inline scripts, handlers, or C
     "compare-table",
     "compare-body",
     "export-csv-btn",
+    "data-cap-input",
+    "presets-group",
+    "telemetry-grid",
+    "health-pill",
+    "lava-flowchart",
+    "lava-explainer",
+    "analysis-content",
+    "jump-diff-btn",
   ]) {
     assert.ok(html.includes(`id="${id}"`), `Missing element #${id}`);
   }
@@ -110,6 +118,9 @@ test("app/index.html is MV3 CSP-compliant with no inline scripts, handlers, or C
 
   const appJs = fs.readFileSync(path.join(EXT_DIR, "app", "app.js"), "utf8");
   assert.doesNotMatch(appJs, /innerHTML|outerHTML|insertAdjacentHTML/, "must render user text with textContent only");
+  assert.match(appJs, /lava_balanced/);
+  assert.match(appJs, /lava_live/);
+  assert.match(appJs, /lava_saver/);
   assert.match(appJs, /imported VMAF/);
   assert.match(appJs, /proxy/);
   for (const listenerTarget of ["clipSelect", "traceSelect", "policyASelect", "policyBSelect", "deviceSelect"]) {

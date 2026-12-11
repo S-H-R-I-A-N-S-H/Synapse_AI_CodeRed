@@ -10,6 +10,9 @@ export { LEVELS, SECONDS };
 /** Target initial buffer in seconds (2 segments). */
 export const START_BUFFER = 8;
 
+/** Maximum buffer depth before pacing waits (seconds), matching reference sim.py. */
+export const MAX_BUFFER = 12.0;
+
 /** Assumed device bitrate caps (modeling assumptions, not measured device limits). */
 export const DEVICE_PROFILES = Object.freeze({
   phone: Object.freeze({ id: "phone", label: "Phone (cap 1500 kbps)", maxLevel: 2 }),
@@ -321,6 +324,10 @@ export function simulate({ clip, trace, policy = baseline, options = {} } = {}) 
   if (!Number.isInteger(maxLevel) || maxLevel < 0 || maxLevel >= LEVELS.length) {
     throw new Error("options.maxLevel must be an integer between 0 and 4.");
   }
+  const maxBuffer = options?.maxBuffer ?? null;
+  if (maxBuffer !== null && (typeof maxBuffer !== "number" || !Number.isFinite(maxBuffer) || maxBuffer <= 0)) {
+    throw new Error("options.maxBuffer must be null or a positive finite number.");
+  }
 
   let now = 0.0;
   let buffer = 0.0;
@@ -332,6 +339,11 @@ export function simulate({ clip, trace, policy = baseline, options = {} } = {}) 
   const target = Math.min(startBuffer, normalizedClip.segments.length * SECONDS);
 
   for (let index = 0; index < normalizedClip.segments.length; index += 1) {
+    if (maxBuffer !== null && playing && buffer > maxBuffer) {
+      const wait = buffer - maxBuffer;
+      now += wait;
+      buffer = maxBuffer;
+    }
     const segment = normalizedClip.segments[index];
     const state = Object.freeze({
       segment_index: index,
@@ -411,6 +423,7 @@ export function buildCompareMatrix({
   policies,
   deviceProfile = DEVICE_PROFILES.tv,
   qualityTable = null,
+  maxBuffer = null,
 }) {
   const clipEntries = Object.values(clips ?? {});
   const traceEntries = traces instanceof Map ? [...traces.entries()] : Object.entries(traces ?? {});
@@ -420,11 +433,17 @@ export function buildCompareMatrix({
     const { clip: effectiveClip, qualitySource } = resolveClipQuality(rawClip, qualityTable);
     for (const [traceName, trace] of traceEntries) {
       for (const policy of policies) {
+        const policyFn = typeof policy.createPolicy === "function"
+          ? policy.createPolicy({ clip: effectiveClip, deviceProfile })
+          : policy.fn;
         const run = simulate({
           clip: effectiveClip,
           trace,
-          policy: policy.fn,
-          options: { maxLevel: deviceProfile.maxLevel },
+          policy: policyFn,
+          options: {
+            maxLevel: deviceProfile.maxLevel,
+            maxBuffer,
+          },
         });
         const stats = computePlaybackStats(run);
         rows.push({

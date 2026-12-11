@@ -96,12 +96,13 @@ When improving or adding viewer-facing controls or charts in `web/`:
 > **Agents:** Update this board when starting a task and immediately after finishing a task.
 
 ### In Progress
-- *(None — Algorithm, Telemetry, UI, and Chrome MV3 Extension Tracks complete!)*
+- *(None)*
 
 ### Next Tasks
 - *(None — Ready for hackathon demo & presentation)*
 
 ### Completed
+- [x] **MV3 Extension LAVA OTT Port & UI/UX Redesign (`extension/`, `tests/lava.test.js`, `tests/extension.test.js`)**: Ported full LAVA OTT engine (`live`, `balanced`, `saver`, online Lagrangian `dataCapMb` pacing, reserve feasibility mask, counterfactual `explainStep`, and `MAX_BUFFER = 12.0`) to `extension/engine/lava.js` + `extension/engine/sim.js`, redesigned `extension/app/` into LAVA OTT deep-navy glassmorphic studio with Demo Presets, Data Cap control, Live Telemetry HUD, interactive 4-node "How LAVA Chooses Each Segment" flowchart & counterfactual explainer, automated insights, and 45-row Compare Matrix; re-built `smart-streaming-sim-extension.zip` and verified with `node --test` (48/48 passing), Python unit tests (17/17 passing), and headless browser testing across `1440x900` & `400px` viewports (0 console/network errors).
 - [x] **Chrome MV3 Extension Track (`extension/`, `tests/*.test.js`, `SPEC.md`)**: Built client-side Manifest V3 Chrome extension with pure ES-module simulator (`extension/engine/`), custom trace & VMAF CSV imports, Compare view & CSV export, and 44 passing Node tests (`node --test`).
 - [x] **UI Track (Phases 1 & 2)**: Fixed inspector stall/buffer labels, wired LAVA `mode` + `data_cap_mb` + 1-click demo presets, added 3-view timeline chart (`Bitrate & Network`, `Buffer Depth`, `Cumulative Stalls`), added Play/Prev/Next/Jump-to-Diff scrubber controls, per-segment LAVA explainer, and live "How LAVA Chooses Each Segment" visual flowchart in `web/` (`index.html`, `desk.css`, `replay.js`, `player.js`).
 - [x] **Task 5 — Benchmark Suite & Trade-Off Report**: Added `benchmark.py` and verified Baseline vs. LAVA (`live`, `balanced`, `saver`, capped) across `news`, `football`, `animation` × `home.csv`, `mobile.csv`, `evening.csv` plus synthetic 80% cliff and high-jitter traces (`~0.03–0.05 ms/seg` decision latency).
