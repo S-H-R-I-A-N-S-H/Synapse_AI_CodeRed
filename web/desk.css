@@ -1,26 +1,26 @@
 :root {
   color-scheme: dark;
-  --bg: #121316;
-  --bg-elevated: rgba(27, 29, 34, 0.92);
-  --surface: rgba(27, 29, 34, 0.78);
-  --surface-strong: rgba(34, 37, 44, 0.94);
+  --bg: #090a0d;
+  --bg-elevated: #14161b;
+  --surface: #111217;
+  --surface-strong: #181a20;
   --border: rgba(255, 255, 255, 0.08);
-  --border-highlight: rgba(255, 255, 255, 0.12);
-  --border-strong: rgba(245, 166, 35, 0.45);
-  --text: #f3f4f6;
-  --text-muted: #9ca3af;
-  --text-dim: #6b7280;
+  --border-highlight: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(245, 166, 35, 0.42);
+  --text: #f4f4f5;
+  --text-muted: #a1a1aa;
+  --text-dim: #71717a;
   --cyan: #f5a623;
   --cyan-strong: #eab308;
   --blue: #d97706;
   --red: #ef4444;
-  --red-soft: rgba(239, 68, 68, 0.14);
-  --cyan-soft: rgba(245, 166, 35, 0.14);
+  --red-soft: rgba(239, 68, 68, 0.12);
+  --cyan-soft: rgba(245, 166, 35, 0.12);
   --green: #34d399;
   --amber: #f5a623;
-  --shadow: 0 14px 38px rgba(0, 0, 0, 0.55);
-  --radius: 15px;
-  --radius-sm: 10px;
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+  --radius: 14px;
+  --radius-sm: 9px;
   font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
   font-size: 16px;
 }
@@ -65,10 +65,10 @@ html, body {
   top: 0;
   left: 0;
   right: 0;
-  height: 3px;
+  height: 2px;
   z-index: 80;
   pointer-events: none;
-  background: rgba(148, 163, 184, 0.08);
+  background: transparent;
 }
 
 .scroll-progress-bar {
@@ -76,27 +76,25 @@ html, body {
   width: 100%;
   transform-origin: left center;
   transform: scaleX(var(--scroll-progress, 0));
-  background: linear-gradient(90deg, var(--blue), var(--amber));
-  box-shadow: 0 0 12px rgba(245, 166, 35, 0.65);
+  background: linear-gradient(90deg, rgba(245, 166, 35, 0.65), var(--amber));
   will-change: transform;
 }
 
-/* Subtle Animated Ambient Background with Scroll Parallax */
+/* Subtle Obsidian Ambient Background */
 .ambient-bg {
   position: fixed;
   inset: 0;
   z-index: -1;
   overflow: hidden;
   pointer-events: none;
-  background: linear-gradient(155deg, #121316 0%, #16181d 52%, #111215 100%);
+  background:
+    radial-gradient(ellipse 80% 50% at 50% -12%, rgba(245, 166, 35, 0.055) 0%, transparent 70%),
+    radial-gradient(ellipse 60% 40% at 85% 10%, rgba(255, 255, 255, 0.025) 0%, transparent 65%),
+    #090a0d;
 }
 
 .ambient-orb {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(90px);
-  will-change: transform, translate, opacity;
-  translate: 0 calc(var(--scroll-y, 0px) * var(--p-speed, -0.04));
+  display: none;
 }
 
 .orb-navy {
@@ -135,11 +133,9 @@ html, body {
   animation: ambientDriftC 24s ease-in-out infinite;
 }
 
-/* Glassmorphism Surface Mixin */
+/* Surface Mixin — Crisp Obsidian Hairlines over Heavy Blur */
 .glass {
-  background: linear-gradient(160deg, rgba(24, 38, 70, 0.64), rgba(11, 20, 40, 0.78));
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: linear-gradient(180deg, rgba(22, 24, 30, 0.92) 0%, rgba(16, 17, 22, 0.96) 100%);
   border: 1px solid var(--border);
   box-shadow: var(--shadow), inset 0 1px 0 var(--border-highlight);
 }
@@ -164,11 +160,11 @@ html, body {
   gap: 10px;
   padding: 12px 14px;
   border-radius: 12px;
-  background: rgba(12, 21, 42, 0.92);
+  background: rgba(17, 18, 23, 0.96);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--border);
-  box-shadow: 0 16px 36px rgba(2, 6, 23, 0.65);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65);
   color: var(--text);
   animation: toastIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
@@ -2887,4 +2883,210 @@ body {
   .rail-form-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+
+/* ==========================================================================
+   Obsidian Studio Polish — Unified Monochrome + Tabular Telemetry System
+   ========================================================================== */
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: rgba(9, 10, 13, 0.84);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.topbar-inner {
+  padding: 12px 24px;
+}
+
+.brand-mark {
+  background: linear-gradient(135deg, rgba(245, 166, 35, 0.18), rgba(245, 166, 35, 0.05));
+  border: 1px solid rgba(245, 166, 35, 0.35);
+  color: var(--amber);
+}
+
+.brand-copy h1,
+.bento-section-head h2,
+.chart-head h2,
+.section-head h2,
+.analysis-head h2,
+.table-panel h2 {
+  letter-spacing: -0.025em;
+}
+
+.nav-link {
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  padding: 6px 11px;
+  border-radius: 8px;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.nav-link:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.nav-link.is-active {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Tabular Numbers Across All Telemetry & Tables */
+.kpi-value,
+.tele-val,
+.cell-val,
+.readout-line,
+.flow-output-kbps,
+.flow-node-val,
+td,
+.bar-val {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Broadcast Monitor Frame & Refined Scenario Cards */
+.hero-stage .lesson-screen {
+  background: #0c0d11;
+}
+
+.hero-video-frame {
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: #050608;
+}
+
+.hero-overlay-card {
+  background: #14161b;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.hero-scenario-card {
+  background: #13151a;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.hero-scenario-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(255, 255, 255, 0.16);
+  background: #181b22;
+}
+
+.hero-scenario-card.is-active-preset {
+  border-color: rgba(245, 166, 35, 0.55);
+  background: rgba(245, 166, 35, 0.08);
+  box-shadow: inset 0 1px 0 rgba(245, 166, 35, 0.18);
+}
+
+.scenario-thumb {
+  background: rgba(255, 255, 255, 0.05) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text) !important;
+  font-size: 0.66rem;
+  letter-spacing: 0.06em;
+}
+
+.thumb-live { color: #fb923c !important; border-color: rgba(251, 146, 60, 0.35); background: rgba(251, 146, 60, 0.1) !important; }
+.thumb-cap { color: #fbbf24 !important; border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.1) !important; }
+.thumb-saver { color: #34d399 !important; border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.1) !important; }
+.thumb-bal { color: #60a5fa !important; border-color: rgba(96, 165, 250, 0.35); background: rgba(96, 165, 250, 0.1) !important; }
+
+/* Unified Neutral Obsidian Surfaces (Eliminate Navy-Blue Legacy Cards) */
+.kpi-card,
+.tele-card,
+.inspector-cell,
+.flow-node,
+.flow-output,
+.insight-card,
+.insight-banner,
+.overall-insight {
+  background: #13151a;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.lava-explainer {
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 12px;
+  padding: 14px;
+}
+
+.lava-subcard {
+  background: #16181e;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 9px;
+}
+
+.bento-kpi-grid .kpi-value {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.bento-kpi-grid .kpi-card {
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+}
+
+.bento-kpi-grid .kpi-card:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: #171920;
+}
+
+/* Crisp Form Controls */
+select,
+input[type="number"] {
+  height: 38px;
+  background: #15171d;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 9px;
+  color: var(--text);
+  font-size: 0.86rem;
+  padding: 0 12px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+select:hover,
+input[type="number"]:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+select:focus-visible,
+input[type="number"]:focus-visible,
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+/* Chart Well & Transport Scrubber */
+.canvas-wrap {
+  background: #0c0d11;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 12px;
+}
+
+.chart-tooltip {
+  background: rgba(17, 18, 23, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+}
+
+/* Refined Table Hairlines */
+.table-wrap table th,
+.table-wrap table td {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.table-wrap tbody tr:hover {
+  background: rgba(255, 255, 255, 0.025);
 }

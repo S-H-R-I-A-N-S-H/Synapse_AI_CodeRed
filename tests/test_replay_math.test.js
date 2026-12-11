@@ -88,8 +88,10 @@ test("stepped buffer and bitrate series match policySnapshotAt without interpola
     ctx.__data = mockReplay;
     vm.runInContext("replay = __data; duration = 21;", ctx);
 
-    const bufSeries = ctx.buildBufferSeries(steps, 21);
+    const bufSeries = ctx.buildBufferSeries(steps, 21, 6.2);
     const bitSeries = ctx.buildBitrateSeries(steps, 21);
+    ctx.__buf = bufSeries;
+    vm.runInContext("seriesMap.buffer = { baseline: __buf, candidate: __buf };", ctx);
 
     for (let t = 0; t <= 20; t += 0.5) {
         const snap = ctx.policySnapshotAt("candidate", t);

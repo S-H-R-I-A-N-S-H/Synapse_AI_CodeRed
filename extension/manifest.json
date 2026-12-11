@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Smart Streaming Sim",
+  "name": "StreamIQ",
   "version": "0.1.0",
   "description": "Standalone LAVA OTT & ABR playback simulator plus live YouTube buffer & bitrate monitor companion.",
   "permissions": [
@@ -12,7 +12,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Open Smart Streaming Sim",
+    "default_title": "Open StreamIQ",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

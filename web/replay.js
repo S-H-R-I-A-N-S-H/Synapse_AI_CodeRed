@@ -255,7 +255,7 @@ function stepAt(points, time) {
 }
 
 function seriesValueAt(points, time, view = chartView) {
-    return view === "stalls" ? cumulativeAt(points, time) : stepAt(points, time);
+    return view === "bitrate" ? stepAt(points, time) : cumulativeAt(points, time);
 }
 
 function buildBitrateSeries(steps, totalDuration) {

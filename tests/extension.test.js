@@ -23,7 +23,7 @@ test("manifest.json conforms to MV3 shell requirements and all paths exist", () 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
 
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.name, "Smart Streaming Sim");
+  assert.equal(manifest.name, "StreamIQ");
   assert.deepEqual(manifest.permissions, ["storage"]);
   assert.equal(manifest.host_permissions, undefined, "must have no host_permissions");
 
