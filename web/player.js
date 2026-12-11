@@ -11,11 +11,14 @@
     const reset = get("use-sample");
     const qualityChip = get("player-quality-chip");
     const resChip = get("player-res-chip");
+
     const sample = { high: "/media/training-ground.mp4", low: "/media/training-ground-low.mp4" };
     let sources = { ...sample };
+    let fileNames = { high: "", low: "" };
+    let isCustom = false;
     let choice = null;
     let reachedDrop = false;
-    let stallTimer;
+    let stallTimer = null;
     let session = 0;
 
     function notify(type, title, msg) {
@@ -29,11 +32,17 @@
         lower?.classList?.toggle("is-active-choice", activeQuality === "low");
         if (qualityChip) {
             qualityChip.textContent = activeQuality === "high"
-                ? "High Quality"
+                ? (fileNames.high ? `High · ${fileNames.high}` : "High Quality")
                 : activeQuality === "low"
-                    ? "Lower Quality"
-                    : "Sample Stream";
+                    ? (fileNames.low ? `Low · ${fileNames.low}` : "Lower Quality")
+                    : (isCustom ? "Custom Clip" : "Sample Stream");
         }
+    }
+
+    function syncButtons() {
+        highButton.disabled = !sources.high;
+        lower.disabled = !sources.low;
+        reset.hidden = !isCustom;
     }
 
     function stop() {
@@ -48,35 +57,157 @@
 
     function play() {
         const current = session;
-        video.play().catch(() => {
-            if (session !== current) return;
-            stop();
-            status.textContent = "This browser couldn't play the video. Try an H.264 MP4.";
-            notify("error", "Playback error", "This browser couldn't play the video. Try an H.264 MP4.");
-        });
+        const result = video.play();
+        if (result && typeof result.catch === "function") {
+            result.catch(() => {
+                if (session !== current) return;
+                stop();
+                status.textContent = "This browser couldn't play the video. Try an H.264 MP4.";
+                notify("error", "Playback error", "This browser couldn't play the video. Try an H.264 MP4.");
+            });
+        }
+    }
+
+    function isSameSource(targetSrc) {
+        if (!targetSrc) return false;
+        const attrSrc = typeof video.getAttribute === "function" ? video.getAttribute("src") : "";
+        if (attrSrc === targetSrc || video.src === targetSrc) return true;
+        if (video.currentSrc && targetSrc.startsWith("/") && video.currentSrc.endsWith(targetSrc)) {
+            return true;
+        }
+        return false;
     }
 
     function start(quality) {
-        if (!sources[quality]) return;
+        const targetSrc = sources[quality];
+        if (!targetSrc) {
+            status.textContent = "Please upload both the original and lower-quality video files.";
+            notify("warning", "Missing video file", "Please upload both the original and lower-quality video files.");
+            return;
+        }
+
+        const wasEnded = Boolean(
+            video.ended ||
+            (Number.isFinite(video.duration) && video.duration > 0 && video.currentTime >= video.duration - 0.15)
+        );
+        const resumeTime = wasEnded ? 0 : (Number.isFinite(video.currentTime) ? video.currentTime : 0);
+
         stop();
+        const currentSession = session;
         choice = quality;
-        reachedDrop = false;
-        video.src = sources[quality];
+        reachedDrop = resumeTime >= 6;
         stopButton.disabled = false;
         updateChoiceVisuals(quality);
-        status.textContent = "Watch what happens six seconds into playback.";
-        play();
+
+        const clipLabel = fileNames[quality]
+            ? `"${fileNames[quality]}"`
+            : (quality === "high" ? "High Quality" : "Lower Quality");
+        status.textContent = reachedDrop
+            ? `Playing ${clipLabel} from ${resumeTime.toFixed(1)}s.`
+            : `Playing ${clipLabel}. Watch what happens six seconds into playback.`;
+
+        if (isSameSource(targetSrc) && (video.readyState === undefined || video.readyState >= 1)) {
+            if (wasEnded) {
+                try { video.currentTime = 0; } catch (_) {}
+            }
+            play();
+            return;
+        }
+
+        video.src = targetSrc;
+        if (resumeTime > 0) {
+            video.addEventListener("loadedmetadata", () => {
+                if (session !== currentSession) return;
+                const maxTime = Number.isFinite(video.duration) && video.duration > 0.2
+                    ? video.duration - 0.1
+                    : resumeTime;
+                try {
+                    video.currentTime = Math.max(0, Math.min(resumeTime, maxTime));
+                } catch (_) {}
+                play();
+            }, { once: true });
+        } else {
+            play();
+        }
     }
 
     function replaceSource(quality, file) {
-        if (sources[quality]?.startsWith("blob:")) URL.revokeObjectURL(sources[quality]);
+        if (sources[quality]?.startsWith("blob:")) {
+            URL.revokeObjectURL(sources[quality]);
+        }
         sources[quality] = file ? URL.createObjectURL(file) : null;
     }
 
     function isValidVideoFile(file) {
         if (!file) return false;
-        if (file.type && !file.type.startsWith("video/")) return false;
-        return true;
+        if (file.type) {
+            if (!file.type.startsWith("video/")) return false;
+            if (typeof video.canPlayType === "function") {
+                const support = video.canPlayType(file.type);
+                // Some browsers return "" for MKV/MOV even if supported, so only reject explicitly unsupported types if extension also mismatches
+                if (support === "" && !/\.(mp4|webm|ogg|mov|m4v|mkv)$/i.test(file.name || "")) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return /\.(mp4|webm|ogg|mov|m4v|mkv)$/i.test(file.name || "");
+    }
+
+    function statusForCustomFiles() {
+        if (sources.high && sources.low) {
+            return `Ready: "${fileNames.high}" (High) & "${fileNames.low}" (Low). Select a quality to play.`;
+        }
+        if (sources.high) {
+            return `Uploaded "${fileNames.high}". Please upload both the original and lower-quality video files.`;
+        }
+        if (sources.low) {
+            return `Uploaded "${fileNames.low}". Please upload both the original and lower-quality video files.`;
+        }
+        return "Please upload both the original and lower-quality video files.";
+    }
+
+    function handleFileUpload(quality, inputEl) {
+        const file = inputEl.files?.[0];
+        if (!file) return;
+
+        if (!isValidVideoFile(file)) {
+            inputEl.value = "";
+            if (isCustom) {
+                replaceSource(quality, null);
+                fileNames[quality] = "";
+                syncButtons();
+            }
+            status.textContent = "Invalid file format. Please choose a supported video file (MP4, WebM, or OGG).";
+            notify("error", "Invalid video format", `${file.name} is not a supported video file.`);
+            return;
+        }
+
+        stop();
+        const wasPreviewingThis = isSameSource(sources[quality]);
+        if (!isCustom) {
+            isCustom = true;
+            const other = quality === "high" ? "low" : "high";
+            sources[other] = null;
+            fileNames[other] = "";
+        }
+
+        replaceSource(quality, file);
+        fileNames[quality] = file.name;
+
+        if (quality === "high" || !sources.high || wasPreviewingThis) {
+            video.src = sources[quality];
+        }
+        try { video.currentTime = 0; } catch (_) {}
+
+        syncButtons();
+        updateChoiceVisuals(null);
+        status.textContent = statusForCustomFiles();
+        notify(
+            "success",
+            quality === "high" ? "Original video uploaded" : "Lower-quality copy uploaded",
+            `${file.name} loaded.`
+        );
     }
 
     video.addEventListener("loadedmetadata", () => {
@@ -89,12 +220,20 @@
         }
     });
 
+    video.addEventListener("error", () => {
+        if (!choice && !isCustom) return;
+        stop();
+        status.textContent = "This browser couldn't load the selected video file. Try an H.264 MP4 or WebM.";
+        notify("error", "Video load failed", "The selected video could not be decoded by the browser.");
+    });
+
     highButton.addEventListener("click", () => start("high"));
     lower.addEventListener("click", () => start("low"));
     stopButton.addEventListener("click", () => {
         stop();
         status.textContent = "Stopped. Select a quality to start again.";
     });
+
     video.addEventListener("timeupdate", () => {
         if (!choice || reachedDrop || video.currentTime < 6) return;
         reachedDrop = true;
@@ -111,6 +250,7 @@
             play();
         }, 3000);
     });
+
     video.addEventListener("ended", () => {
         if (!choice) return;
         const result = reachedDrop
@@ -119,54 +259,27 @@
         stop();
         status.textContent = result;
     });
-    original.addEventListener("change", () => {
-        const file = original.files[0];
-        if (!file) return;
-        if (!isValidVideoFile(file)) {
-            original.value = "";
-            status.textContent = "Invalid file format. Please choose a valid video file.";
-            notify("error", "Invalid video format", `${file.name} is not a supported video file.`);
-            return;
-        }
-        stop();
-        replaceSource("high", file);
-        replaceSource("low", null);
-        video.src = sources.high;
-        reduced.value = "";
-        reduced.disabled = false;
-        lower.disabled = true;
-        reset.hidden = false;
-        status.textContent = "Your video is ready. Add a lower-quality copy to compare both choices.";
-        notify("success", "Video uploaded", `${file.name} ready as high-quality clip.`);
-    });
-    reduced.addEventListener("change", () => {
-        const file = reduced.files[0];
-        if (file && !isValidVideoFile(file)) {
-            reduced.value = "";
-            status.textContent = "Invalid file format. Please choose a valid video file.";
-            notify("error", "Invalid video format", `${file.name} is not a supported video file.`);
-            return;
-        }
-        stop();
-        replaceSource("low", file);
-        lower.disabled = !sources.low;
-        if (sources.low) {
-            status.textContent = "Both copies are ready. The slowdown is simulated.";
-            notify("success", "Lower-quality copy uploaded", `${file.name} ready for comparison.`);
-        }
-    });
+
+    original.addEventListener("change", () => handleFileUpload("high", original));
+    reduced.addEventListener("change", () => handleFileUpload("low", reduced));
+
     reset.addEventListener("click", () => {
         stop();
         replaceSource("high", null);
         replaceSource("low", null);
+        isCustom = false;
         sources = { ...sample };
+        fileNames = { high: "", low: "" };
         video.src = sources.high;
-        original.value = reduced.value = "";
-        reduced.disabled = true;
-        lower.disabled = false;
-        reset.hidden = true;
+        try { video.currentTime = 0; } catch (_) {}
+        original.value = "";
+        reduced.value = "";
+        syncButtons();
+        updateChoiceVisuals(null);
         if (resChip) resChip.hidden = true;
         status.textContent = "Bundled sample restored. Select either quality to replay.";
         notify("success", "Sample video restored", "Bundled football animation is active.");
     });
+
+    syncButtons();
 })();
