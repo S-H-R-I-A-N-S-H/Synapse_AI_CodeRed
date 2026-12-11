@@ -61,7 +61,7 @@ The repo lets us run a **baseline** policy and our **candidate** policy side by 
 | `record_trace.py` | Live HTTP throughput sampler | Records real Wi-Fi/hotspot download traces to CSV |
 | `web/` | Browser Replay Desk UI | `index.html`, `desk.css`, `replay.js`, `player.js`, `media/` |
 | `data/` | Clips & network traces | `clips.json` (`news`, `football`, `animation`), `traces/mobile.csv`, `home.csv`, `evening.csv` |
-| `PS.md`, `README.md`, `START-HERE.md`, `DEVLOG.md`, `IDEAS.md` | Original challenge docs & notes | Context, workflows, and Vihaan's devlog observations |
+| `PS.md`, `README.md` | Challenge & project documentation | Challenge requirements (`PS.md`) and usage guide (`README.md`) |
 
 ---
 

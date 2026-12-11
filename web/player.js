@@ -30,6 +30,7 @@
     function updateChoiceVisuals(activeQuality) {
         highButton?.classList?.toggle("is-active-choice", activeQuality === "high");
         lower?.classList?.toggle("is-active-choice", activeQuality === "low");
+        video?.closest(".lesson-screen")?.classList?.toggle("is-playing", Boolean(activeQuality));
         if (qualityChip) {
             qualityChip.textContent = activeQuality === "high"
                 ? (fileNames.high ? `High · ${fileNames.high}` : "High Quality")

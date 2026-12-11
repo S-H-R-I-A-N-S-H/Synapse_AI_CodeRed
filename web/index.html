@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Smart Streaming Simulator — OTT Playback Analytics</title>
+<title>LAVA Desk — Smart Streaming Simulator</title>
 <link rel="stylesheet" href="/desk.css">
 <script src="/replay.js" defer></script>
 <script src="/player.js" defer></script>
@@ -24,118 +24,188 @@
 <!-- Toast Notification Stack -->
 <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
 
-<!-- 1. Dashboard Header -->
+<!-- 1. Compact Single-Row Top Navigation (GameHub Style) -->
 <header class="topbar" id="sec-overview">
   <div class="topbar-inner">
-    <div class="brand">
+    <a href="#sec-overview" class="brand">
       <div class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <polygon points="6 4 20 12 6 20 6 4"></polygon>
         </svg>
       </div>
       <div class="brand-copy">
-        <span class="eyebrow">PLAYBACK ENGINEERING</span>
-        <h1>Smart Streaming Simulator</h1>
-        <p class="subtitle">Compare the throughput-only Baseline against <strong>LAVA Smart ABR</strong> across real network traces, buffer safety, data caps, and per-segment decision explanations.</p>
+        <h1>LAVA Desk</h1>
       </div>
-    </div>
-    <div class="status-pill" id="analytics-badge" aria-live="polite">
-      <span class="status-dot" aria-hidden="true"></span>
-      <span id="analytics-badge-text">Analytics Ready</span>
+    </a>
+
+    <nav class="topbar-nav" aria-label="Dashboard sections">
+      <a href="#sec-player" class="nav-link is-active">Overview</a>
+      <a href="#sec-simulation" class="nav-link">Simulation</a>
+      <a href="#sec-kpis" class="nav-link">Metrics</a>
+      <a href="#sec-analytics" class="nav-link">Timeline</a>
+      <a href="#sec-flowchart" class="nav-link">Flowchart</a>
+      <a href="#sec-analysis" class="nav-link">Analysis</a>
+    </nav>
+
+    <div class="topbar-right">
+      <div class="status-pill" id="analytics-badge" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="analytics-badge-text">Analytics Ready</span>
+      </div>
     </div>
   </div>
 </header>
 
 <main class="dashboard">
-  <!-- 2. Video Player Demonstration -->
-  <section class="panel glass lesson reveal-section" id="sec-player" aria-labelledby="lesson-title">
-    <div class="lesson-screen">
-      <video id="sample-video" playsinline muted preload="auto" aria-label="Animated football training drill">
-        <source src="/media/training-ground.mp4" type="video/mp4">
-      </video>
-      <div class="player-meta-bar">
-        <span id="player-quality-chip" class="player-chip">Sample Stream</span>
-        <span id="player-res-chip" class="player-chip muted" hidden></span>
-      </div>
-      <p id="playback-overlay" hidden>
-        <span class="spinner" aria-hidden="true"></span>
-        <span>Buffering · waiting for the next chunk</span>
-      </p>
-    </div>
-    <div class="lesson-body">
-      <div class="panel-tag">Interactive Playback Demo</div>
-      <h2 id="lesson-title">Why lower quality can play smoother</h2>
-      <p class="lesson-copy">The player holds <strong>6 seconds</strong> of video in buffer when the connection suddenly slows. The next segment takes <strong>9 seconds</strong> to download in high quality (leaving a 3-second stall) or <strong>3 seconds</strong> in lower quality (continuous playback).</p>
-      <div class="play-choices">
-        <button type="button" id="play-high" class="btn btn-primary">High Quality</button>
-        <button type="button" id="play-low" class="btn btn-secondary">Low Quality</button>
-        <button type="button" id="pause-demo" class="btn btn-ghost" disabled>Stop</button>
-      </div>
-      <p id="lesson-status" class="lesson-status" role="status">Try both choices under the same simulated slowdown.</p>
-      <details class="upload-box">
-        <summary>Upload your own video pair</summary>
-        <p class="upload-hint">Choose a clip longer than 6 seconds and a compressed copy (optional FFmpeg command in README).</p>
-        <div class="upload-fields">
-          <label class="field">Original video <input id="own-high" type="file" accept="video/*"></label>
-          <label class="field">Lower-quality copy <input id="own-low" type="file" accept="video/*"></label>
+  <!-- Above-the-Fold 2-Column Asymmetric Bento Grid -->
+  <div class="bento-workspace">
+    <!-- Left Primary Column (~66%) -->
+    <div class="bento-main">
+      <!-- Hero Video Stage with Bottom-Left Glass Overlay & Right Floating 4-Scenario Stack -->
+      <section class="panel glass hero-stage reveal-section" id="sec-player" aria-labelledby="lesson-title">
+        <div class="lesson-screen">
+          <video id="sample-video" playsinline muted preload="auto" aria-label="Animated football training drill">
+            <source src="/media/training-ground.mp4" type="video/mp4">
+          </video>
+
+          <div class="player-meta-bar">
+            <span id="player-quality-chip" class="player-chip">Sample Stream</span>
+            <span id="player-res-chip" class="player-chip muted" hidden></span>
+          </div>
+
+          <p id="playback-overlay" hidden>
+            <span class="spinner" aria-hidden="true"></span>
+            <span>Buffering · waiting for the next chunk</span>
+          </p>
+
+          <!-- Bottom-Left Frosted Glass Overlay (Matching Reference Hero Card) -->
+          <div class="hero-overlay-card">
+            <div class="hero-overlay-copy">
+              <h2 id="lesson-title">Why lower quality can play smoother</h2>
+              <p class="lesson-copy">With <strong>6s</strong> buffered during a slowdown, high quality stalls <strong>3s</strong> while lower quality plays smoothly.</p>
+              <p id="lesson-status" class="lesson-status" role="status">Try both choices under the same simulated slowdown.</p>
+              <div class="play-choices">
+                <button type="button" id="play-high" class="btn btn-primary btn-sm">High Quality</button>
+                <button type="button" id="play-low" class="btn btn-secondary btn-sm">Low Quality</button>
+                <button type="button" id="pause-demo" class="btn btn-ghost btn-sm" disabled>Stop</button>
+              </div>
+              <details class="upload-box">
+                <summary>Upload custom pair</summary>
+                <p class="upload-hint">Choose a clip &gt;6s and a compressed copy.</p>
+                <div class="upload-fields">
+                  <label class="field">Original <input id="own-high" type="file" accept="video/*"></label>
+                  <label class="field">Lower-quality <input id="own-low" type="file" accept="video/*"></label>
+                </div>
+                <button type="button" id="use-sample" class="btn btn-ghost btn-sm" hidden>Restore bundled sample</button>
+              </details>
+            </div>
+            <a href="#sec-analytics" class="circle-cta" aria-label="Jump to interactive timeline">&rarr;</a>
+          </div>
+
+          <!-- Right Floating Stack of 4 Quick Demo Scenarios -->
+          <div class="hero-scenario-stack" role="group" aria-label="Quick demo scenarios">
+            <button type="button" class="hero-scenario-card preset-btn" data-clip="football" data-trace="mobile" data-mode="live" data-cap="">
+              <span class="scenario-thumb thumb-live" aria-hidden="true">LIVE</span>
+              <span class="scenario-meta">
+                <strong>Live Match · Mobile</strong>
+                <span>High motion · 4G/5G jitter · Live mode</span>
+              </span>
+            </button>
+            <button type="button" class="hero-scenario-card preset-btn" data-clip="football" data-trace="evening" data-mode="balanced" data-cap="80">
+              <span class="scenario-thumb thumb-cap" aria-hidden="true">80M</span>
+              <span class="scenario-meta">
+                <strong>80 MB Cap · Evening</strong>
+                <span>Peak congestion · Dual budget pacing</span>
+              </span>
+            </button>
+            <button type="button" class="hero-scenario-card preset-btn" data-clip="news" data-trace="home" data-mode="saver" data-cap="">
+              <span class="scenario-thumb thumb-saver" aria-hidden="true">SAVE</span>
+              <span class="scenario-meta">
+                <strong>Data Saver · News</strong>
+                <span>Calm anchor · Maximum MB efficiency</span>
+              </span>
+            </button>
+            <button type="button" class="hero-scenario-card preset-btn" data-clip="animation" data-trace="mobile" data-mode="balanced" data-cap="">
+              <span class="scenario-thumb thumb-bal" aria-hidden="true">BAL</span>
+              <span class="scenario-meta">
+                <strong>Animation · Mobile</strong>
+                <span>Balanced QoE · Complexity-aware</span>
+              </span>
+            </button>
+          </div>
         </div>
-        <button type="button" id="use-sample" class="btn btn-ghost btn-sm" hidden>Restore bundled sample</button>
-      </details>
-    </div>
-  </section>
+      </section>
 
-  <!-- 3. Simulation Configuration -->
-  <section class="panel glass config-panel reveal-section" id="sec-simulation" aria-labelledby="config-title">
-    <div class="section-head">
-      <div>
-        <span class="section-kicker">Simulation Setup</span>
-        <h2 id="config-title" class="lab-title">Compare Playback Policies</h2>
-      </div>
-      <p class="section-desc">Run Baseline and LAVA Smart ABR side-by-side on identical video segments and network traces.</p>
+      <!-- Bottom-Left 2-Column Compact KPI Grid (Matching "Popular Forums") -->
+      <section id="sec-kpis" class="kpi-section bento-kpis reveal-section" aria-labelledby="summary-title">
+        <div class="bento-section-head">
+          <h2 id="summary-title">Performance Summary</h2>
+          <a href="#sec-comparison" class="circle-arrow-link" aria-label="Jump to detailed comparison">&rarr;</a>
+        </div>
+        <div id="kpi-grid" class="kpi-grid bento-kpi-grid"></div>
+      </section>
     </div>
-    <div class="preset-bar" role="group" aria-label="Quick demo scenarios">
-      <span class="preset-label">Demo Presets:</span>
-      <button type="button" class="btn btn-ghost btn-sm preset-btn" data-clip="football" data-trace="mobile" data-mode="live" data-cap="">Live Match (Mobile)</button>
-      <button type="button" class="btn btn-ghost btn-sm preset-btn" data-clip="football" data-trace="evening" data-mode="balanced" data-cap="80">80 MB Data Cap</button>
-      <button type="button" class="btn btn-ghost btn-sm preset-btn" data-clip="news" data-trace="home" data-mode="saver" data-cap="">Data Saver (News)</button>
-    </div>
-    <form id="controls" class="config-form">
-      <label class="field">
-        <span>Video Profile</span>
-        <select id="clip" required></select>
-      </label>
-      <label class="field">
-        <span>Network Condition</span>
-        <select id="trace" required></select>
-      </label>
-      <label class="field">
-        <span>LAVA Mode</span>
-        <select id="mode" required></select>
-      </label>
-      <label class="field">
-        <span>Data Cap (MB, optional)</span>
-        <input id="data-cap" type="number" min="1" step="1" placeholder="Unlimited">
-      </label>
-      <div class="form-action">
-        <button type="submit" id="run-replay-btn" class="btn btn-primary">
-          <span class="btn-label">Run Replay</span>
-        </button>
-      </div>
-    </form>
-    <p id="status" class="sim-status" role="status">Loading video profiles and network traces…</p>
-  </section>
 
-  <!-- Skeleton Loading State (shown ONLY while fetching replay data) -->
+    <!-- Right Sidebar Rail (~34% — 3 Stacked Cards) -->
+    <aside class="bento-rail" aria-label="Simulation controls and live telemetry">
+      <!-- Rail Card 1: Simulation Setup (Matching "Clans") -->
+      <section class="panel glass rail-card config-panel reveal-section" id="sec-simulation" aria-labelledby="config-title">
+        <div class="bento-section-head">
+          <h2 id="config-title">Simulation Setup</h2>
+          <a href="#sec-analytics" class="circle-arrow-link" aria-label="View timeline chart">&rarr;</a>
+        </div>
+        <form id="controls" class="config-form rail-form">
+          <div class="rail-form-grid">
+            <label class="field">
+              <span>Video Profile</span>
+              <select id="clip" required></select>
+            </label>
+            <label class="field">
+              <span>Network</span>
+              <select id="trace" required></select>
+            </label>
+            <label class="field">
+              <span>LAVA Mode</span>
+              <select id="mode" required></select>
+            </label>
+            <label class="field">
+              <span>Cap (MB)</span>
+              <input id="data-cap" type="number" min="1" step="1" placeholder="Unlimited">
+            </label>
+          </div>
+          <div class="form-action">
+            <button type="submit" id="run-replay-btn" class="btn btn-primary btn-full">
+              <span class="btn-label">Run Replay</span>
+            </button>
+          </div>
+        </form>
+        <p id="status" class="sim-status" role="status">Loading video profiles and network traces…</p>
+      </section>
+
+      <!-- Rail Card 2: Live Buffer & Health (Matching "Nearest Events") -->
+      <section class="panel glass rail-card telemetry-strip reveal-section" id="telemetry-strip" aria-labelledby="telemetry-title">
+        <div class="bento-section-head">
+          <h2 id="telemetry-title">Live Buffer &amp; Health</h2>
+          <span id="health-pill" class="health-pill is-stable">Stable</span>
+        </div>
+        <div id="telemetry-grid" class="telemetry-grid rail-telemetry-grid"></div>
+      </section>
+
+      <!-- Rail Card 3: Segment Inspector & LAVA Reasons (Matching "Who to Watch") -->
+      <section class="panel glass rail-card inspector-rail-card reveal-section" id="sec-inspector" aria-labelledby="inspector-rail-title">
+        <div class="bento-section-head">
+          <h2 id="inspector-rail-title">Segment Reasons</h2>
+          <a href="#sec-flowchart" class="circle-arrow-link" aria-label="View LAVA decision flowchart">&rarr;</a>
+        </div>
+        <div id="inspector-cards" class="inspector-grid rail-inspector-grid"></div>
+        <div id="lava-explainer" class="lava-explainer" aria-live="polite"></div>
+        <output id="readout" for="time" class="readout-line"></output>
+      </section>
+    </aside>
+  </div>
+
+  <!-- Skeleton Loading State (shown while fetching lower analytics) -->
   <section id="loading-skeleton" class="skeleton-shell" hidden aria-label="Loading replay telemetry">
-    <div class="kpi-grid">
-      <div class="skeleton-card shimmer"></div>
-      <div class="skeleton-card shimmer"></div>
-      <div class="skeleton-card shimmer"></div>
-      <div class="skeleton-card shimmer"></div>
-      <div class="skeleton-card shimmer"></div>
-      <div class="skeleton-card shimmer"></div>
-    </div>
-    <div class="panel glass skeleton-telemetry shimmer"></div>
     <div class="panel glass skeleton-chart shimmer"></div>
     <div class="analytics-split">
       <div class="panel glass skeleton-table shimmer"></div>
@@ -150,44 +220,9 @@
     <p id="error-message" class="error-copy"></p>
   </section>
 
-  <!-- Replay Results -->
-  <section id="results" hidden aria-label="Replay results">
-    <!-- 4. Performance Summary (6 KPI Cards) -->
-    <section id="sec-kpis" class="kpi-section reveal-section" aria-labelledby="summary-title">
-      <div class="section-head compact">
-        <div>
-          <span class="section-kicker">Telemetry Overview</span>
-          <h2 id="summary-title">Performance Summary</h2>
-        </div>
-      </div>
-      <div id="kpi-grid" class="kpi-grid"></div>
-    </section>
-
-    <!-- 5. Network Simulation Details & Live Telemetry -->
-    <section class="panel glass telemetry-strip reveal-section" id="telemetry-strip" aria-labelledby="telemetry-title">
-      <div class="telemetry-head">
-        <div>
-          <span class="section-kicker">Live Stream Telemetry</span>
-          <h2 id="telemetry-title">Playback Health &amp; Buffer State</h2>
-        </div>
-        <span id="health-pill" class="health-pill is-stable">Stable</span>
-      </div>
-      <div id="telemetry-grid" class="telemetry-grid"></div>
-    </section>
-
-    <!-- 5b. Interactive "How LAVA Decides" Visual Flowchart -->
-    <section class="panel glass flowchart-panel reveal-section" id="sec-flowchart" aria-labelledby="flowchart-title">
-      <div class="section-head compact">
-        <div>
-          <span class="section-kicker">Non-Technical Explainer</span>
-          <h2 id="flowchart-title">How LAVA Chooses Each Segment</h2>
-        </div>
-        <p class="section-desc">Live decision path for the currently scrubbed segment — highlighted cards show what drove the choice.</p>
-      </div>
-      <div id="lava-flowchart" class="lava-flowchart"></div>
-    </section>
-
-    <!-- 6 & 7. Baseline vs Candidate Graph + Timeline Inspector -->
+  <!-- Full-Width Analytics Below the Bento Grid -->
+  <section id="results" hidden aria-label="Replay analytics">
+    <!-- Timeline Telemetry & Scrubber -->
     <section class="panel glass timeline reveal-section" id="sec-analytics" aria-labelledby="timeline-title">
       <div class="chart-head">
         <div>
@@ -200,7 +235,7 @@
             <button type="button" class="btn btn-ghost btn-sm chart-tab" data-view="buffer" aria-pressed="false">Buffer Depth</button>
             <button type="button" class="btn btn-ghost btn-sm chart-tab" data-view="stalls" aria-pressed="false">Cumulative Stalls</button>
           </div>
-          <span id="identical-badge" class="identical-badge" hidden>Identical curves — dashed cyan overlays solid red</span>
+          <span id="identical-badge" class="identical-badge" hidden>Identical curves — dashed amber overlays solid red</span>
           <p class="legend" aria-label="Graph legend">
             <span class="legend-item baseline"><span class="swatch swatch-baseline" aria-hidden="true"></span>Baseline</span>
             <span class="legend-item candidate"><span class="swatch swatch-candidate" aria-hidden="true"></span>LAVA (Candidate)</span>
@@ -209,10 +244,10 @@
         </div>
       </div>
       <div class="canvas-wrap">
-        <canvas id="chart" role="img" aria-label="Interactive timeline chart comparing Baseline (red solid) and LAVA Candidate (cyan dashed) over playback time."></canvas>
+        <canvas id="chart" role="img" aria-label="Interactive timeline chart comparing Baseline (red solid) and LAVA Candidate (amber dashed) over playback time."></canvas>
         <div id="chart-tooltip" class="chart-tooltip glass" hidden role="status"></div>
       </div>
-      <div class="inspector" id="sec-inspector">
+      <div class="inspector">
         <div class="scrubber-controls">
           <label class="scrubber" for="time">
             <span class="scrubber-label">Playback Timeline Inspector</span>
@@ -225,13 +260,22 @@
             <button type="button" id="scrub-diff" class="btn btn-ghost btn-sm">Jump to Key Difference</button>
           </div>
         </div>
-        <div id="inspector-cards" class="inspector-grid"></div>
-        <div id="lava-explainer" class="lava-explainer" aria-live="polite"></div>
-        <output id="readout" for="time" class="readout-line"></output>
       </div>
     </section>
 
-    <!-- 8 & 9. Automatic Performance Analysis + Detailed Comparison -->
+    <!-- Interactive "How LAVA Decides" Visual Flowchart -->
+    <section class="panel glass flowchart-panel reveal-section" id="sec-flowchart" aria-labelledby="flowchart-title">
+      <div class="section-head compact">
+        <div>
+          <span class="section-kicker">Non-Technical Explainer</span>
+          <h2 id="flowchart-title">How LAVA Chooses Each Segment</h2>
+        </div>
+        <p class="section-desc">Live decision path for the currently scrubbed segment — highlighted cards show what drove the choice.</p>
+      </div>
+      <div id="lava-flowchart" class="lava-flowchart"></div>
+    </section>
+
+    <!-- Automatic Performance Analysis + Detailed Comparison -->
     <div class="analytics-split">
       <section class="panel glass analysis-panel reveal-section" id="sec-analysis" aria-labelledby="analysis-title">
         <div class="analysis-head">
