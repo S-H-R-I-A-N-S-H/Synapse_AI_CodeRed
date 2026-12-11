@@ -46,12 +46,55 @@ test("manifest.json conforms to MV3 shell requirements and all paths exist", () 
   }
 });
 
-test("background.js opens app/index.html with chrome.tabs.create on icon click", () => {
+test("background.js opens app/index.html with chrome.tabs.create and handles YouTube LAVA bridge", async () => {
   const bgSource = fs.readFileSync(path.join(EXT_DIR, "background.js"), "utf8");
   assert.match(bgSource, /chrome\.action\.onClicked\.addListener/);
+  assert.match(bgSource, /chrome\.runtime\.onMessage\.addListener/);
+  assert.match(bgSource, /EVALUATE_LAVA/);
+  assert.match(bgSource, /RUN_YT_SIMULATION/);
+  assert.match(bgSource, /OPEN_SIMULATOR_FROM_YOUTUBE/);
   assert.match(bgSource, /chrome\.tabs\.create/);
   assert.match(bgSource, /app\/index\.html/);
   assert.ok(fs.existsSync(path.join(EXT_DIR, "app", "index.html")));
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8"));
+  assert.ok(Array.isArray(manifest.content_scripts) && manifest.content_scripts.length >= 1);
+  assert.ok(Array.isArray(manifest.web_accessible_resources) && manifest.web_accessible_resources.length >= 1);
+  assert.deepEqual(manifest.web_accessible_resources[0].matches, ["https://www.youtube.com/*", "https://m.youtube.com/*"]);
+  const ytScript = manifest.content_scripts[0].js[0];
+  assert.ok(fs.existsSync(path.join(EXT_DIR, ytScript)), `${ytScript} must exist`);
+  const ytSource = fs.readFileSync(path.join(EXT_DIR, ytScript), "utf8");
+  assert.doesNotMatch(ytSource, /innerHTML|outerHTML|insertAdjacentHTML|eval\(/);
+  assert.match(ytSource, /RUN_YT_SIMULATION/);
+  assert.match(ytSource, /OPEN_SIMULATOR_FROM_YOUTUBE/);
+
+  const prevChrome = globalThis.chrome;
+  const prevFetch = globalThis.fetch;
+  try {
+    globalThis.chrome = { runtime: { getURL: (rel) => path.join(EXT_DIR, rel) } };
+    globalThis.fetch = async (filePath) => ({
+      ok: true,
+      status: 200,
+      text: async () => fs.readFileSync(filePath, "utf8"),
+    });
+    const { runYoutubeSimulationRequest } = await import("../extension/background.js");
+    const simRes = await runYoutubeSimulationRequest({
+      traceName: "mobile",
+      clipName: "football",
+      mode: "balanced",
+      dataCapMb: 80,
+      injectDrop: true,
+    });
+    assert.equal(simRes.ok, true);
+    assert.equal(simRes.runA.steps.length, 150);
+    assert.equal(simRes.runB.steps.length, 150);
+    assert.equal(simRes.explanationsB.length, 150);
+    assert.ok(simRes.runB.summary.transferred_mb <= 80.0 + 1e-6);
+    assert.ok(simRes.netCurve.length >= 100);
+  } finally {
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = prevFetch;
+  }
 });
 
 test("app/index.html is MV3 CSP-compliant with no inline scripts, handlers, or CDNs", () => {
@@ -110,6 +153,14 @@ test("app/index.html is MV3 CSP-compliant with no inline scripts, handlers, or C
     "lava-explainer",
     "analysis-content",
     "jump-diff-btn",
+    "video-upload",
+    "video-reset-btn",
+    "video-status",
+    "sim-video-a",
+    "sim-video-b",
+    "youtube-session-banner",
+    "yt-banner-text",
+    "yt-banner-clear",
   ]) {
     assert.ok(html.includes(`id="${id}"`), `Missing element #${id}`);
   }
@@ -156,8 +207,10 @@ test("all ES module imports and relative data fetch URLs resolve on disk", () =>
 
   // Verify bundled relative fetch URLs from app/ resolve to real files.
   assert.match(appSource, /\.\.\/data\/clips\.json/);
+  assert.match(appSource, /\.\.\/data\/training-ground\.mp4/);
   assert.match(appSource, /\.\.\/data\/traces\/\$\{name\}\.csv/);
   assert.ok(fs.existsSync(path.resolve(appDir, "../data/clips.json")));
+  assert.ok(fs.existsSync(path.resolve(appDir, "../data/training-ground.mp4")));
   for (const name of ["mobile", "home", "evening"]) {
     assert.ok(fs.existsSync(path.resolve(appDir, `../data/traces/${name}.csv`)));
   }

@@ -12,7 +12,7 @@ import {
   samplePlaybackAt,
   summarize,
 } from "../extension/engine/score.js";
-import { parseClips, simulate } from "../extension/engine/sim.js";
+import { MAX_BUFFER, parseClips, simulate } from "../extension/engine/sim.js";
 import { createTrace, parseTrace } from "../extension/engine/trace.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -317,4 +317,22 @@ test("Regression: 10,000-row CSV trace parses and simulates without stack overfl
   assert.equal(res.steps.length, 150);
   assert.ok(Number.isFinite(res.ended_at));
   assert.ok(Number.isFinite(res.summary.quality_per_mb));
+});
+
+test("Regression: samplePlaybackAt reports accurate buffer during MAX_BUFFER pacing wait gaps", () => {
+  const fastTrace = createTrace([[0, 12000]]);
+  const run = simulate({
+    clip: makeClip(10),
+    trace: fastTrace,
+    policy: () => 0,
+    options: { maxBuffer: MAX_BUFFER },
+  });
+  const waitGapStep = run.steps.find((s, i) => i > 0 && s.started_at > run.steps[i - 1].finished_at + 0.2);
+  assert.ok(waitGapStep, "Expected a MAX_BUFFER wait gap between segments on a fast trace");
+  const prevStep = run.steps[waitGapStep.index - 1];
+  const midGapTime = (prevStep.finished_at + waitGapStep.started_at) / 2;
+  const sample = samplePlaybackAt(run, midGapTime);
+  assert.equal(sample.phase, "playing");
+  assert.equal(sample.isStalling, false);
+  assert.ok(sample.bufferS >= MAX_BUFFER && sample.bufferS <= MAX_BUFFER + 4.0, `Expected bounded bufferS in [12, 16], got ${sample.bufferS}`);
 });

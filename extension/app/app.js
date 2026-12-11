@@ -14,12 +14,14 @@ import { createTrace, parseTrace } from "../engine/trace.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const BUNDLED_TRACES = ["mobile", "home", "evening"];
+const SAMPLE_VIDEO_URL = "../data/training-ground.mp4";
 const STORAGE_KEY = "smartStreamingSim.lavaSelection.v1";
+const YOUTUBE_CAPTURE_KEY = "smartStreamingSim.youtubeCapture";
 const PREVIEW_GRID_BY_LEVEL = [
-  [20, 11],
-  [36, 20],
-  [64, 36],
+  [40, 22],
+  [72, 40],
   [128, 72],
+  [224, 126],
   [320, 180],
 ];
 
@@ -100,6 +102,10 @@ const injectDropBtn = byId("inject-drop-btn");
 const clearDropBtn = byId("clear-drop-btn");
 
 // Uploads & status
+const videoDropzone = byId("video-dropzone");
+const videoUpload = byId("video-upload");
+const videoResetBtn = byId("video-reset-btn");
+const videoStatus = byId("video-status");
 const traceDropzone = byId("trace-dropzone");
 const vmafDropzone = byId("vmaf-dropzone");
 const traceUpload = byId("trace-upload");
@@ -111,6 +117,12 @@ const statusEl = byId("status");
 const emptyStateEl = byId("empty-state");
 const emptyMessageEl = byId("empty-message");
 const resultsEl = byId("results");
+const youtubeSessionBanner = byId("youtube-session-banner");
+const ytBannerText = byId("yt-banner-text");
+const ytBannerClear = byId("yt-banner-clear");
+
+const simVideoA = byId("sim-video-a");
+const simVideoB = byId("sim-video-b");
 
 // Top Scoreboard & Telemetry
 const healthPill = byId("health-pill");
@@ -153,6 +165,12 @@ const tankAVal = byId("tank-a-val");
 const tankBVal = byId("tank-b-val");
 const offscreenPreview = document.createElement("canvas");
 const offscreenCtx = offscreenPreview.getContext("2d");
+const lastVideoFrameA = document.createElement("canvas");
+const lastVideoFrameB = document.createElement("canvas");
+lastVideoFrameA.width = 320;
+lastVideoFrameA.height = 180;
+lastVideoFrameB.width = 320;
+lastVideoFrameB.height = 180;
 
 // Transport & timeline
 const playBtn = byId("play-btn");
@@ -233,6 +251,13 @@ const state = {
   matrixSort: { key: "policyId", dir: "asc" },
   lastRun: null,
   animateCurves: false,
+  videoUrl: SAMPLE_VIDEO_URL,
+  sampleBlobUrl: null,
+  videoObjectUrl: null,
+  videoIsCustom: false,
+  videoName: "training-ground.mp4",
+  hasFrameA: false,
+  hasFrameB: false,
 };
 
 function createSvgEl(tag, attrs = {}) {
@@ -331,10 +356,7 @@ function computeDropModifiedTrace(baseTrace, startS, endS, targetKbps = 420) {
   }
 
   const sortedTimes = [...points.keys()].sort((a, b) => a - b);
-  return createTrace(
-    sortedTimes,
-    sortedTimes.map((t) => points.get(t))
-  );
+  return createTrace(sortedTimes.map((t) => [t, points.get(t)]));
 }
 
 function applyTunnelDrop(startS, endS) {
@@ -792,6 +814,7 @@ function sampleCursor(runObj, trace, cursorS) {
   return {
     phase: raw.phase,
     buffer_s: raw.bufferS,
+    playback_time_s: raw.playbackTimeS,
     in_stall: raw.isStalling,
     in_startup: raw.phase === "buffering",
     level,
@@ -1012,7 +1035,44 @@ function renderAutomatedInsights(run) {
   analysisContent.appendChild(driverCard);
 }
 
-function drawPreviewFrame(canvas, sample, accentColor, labelText) {
+function syncVideoElement(videoEl, sample) {
+  if (!videoEl || !Number.isFinite(videoEl.duration) || videoEl.duration <= 0) return;
+  const targetTime = Math.max(0, sample.playback_time_s) % videoEl.duration;
+
+  if (state.playing && !sample.in_stall && !sample.in_startup && sample.phase !== "ended") {
+    const rate = Math.max(0.5, Math.min(8, state.speed));
+    if (videoEl.playbackRate !== rate) {
+      try {
+        videoEl.playbackRate = rate;
+      } catch {
+        // Ignore playbackRate range errors in restricted engines.
+      }
+    }
+    if (!videoEl.seeking && Math.abs(videoEl.currentTime - targetTime) > Math.max(0.45, state.speed * 0.16)) {
+      try {
+        videoEl.currentTime = targetTime;
+      } catch {
+        // Ignore seek errors while media is initializing.
+      }
+    }
+    if (videoEl.paused) {
+      videoEl.play()?.catch?.(() => {});
+    }
+  } else {
+    if (!videoEl.paused) {
+      videoEl.pause();
+    }
+    if (!videoEl.seeking && Math.abs(videoEl.currentTime - targetTime) > 0.08) {
+      try {
+        videoEl.currentTime = targetTime;
+      } catch {
+        // Ignore seek errors while media is initializing.
+      }
+    }
+  }
+}
+
+function drawPreviewFrame(canvas, videoEl, lastFrameCanvas, hasCachedFlagKey, sample, accentColor, labelText) {
   const ctx = canvas.getContext("2d");
   const w = canvas.width;
   const h = canvas.height;
@@ -1021,35 +1081,40 @@ function drawPreviewFrame(canvas, sample, accentColor, labelText) {
   offscreenPreview.width = gw;
   offscreenPreview.height = gh;
 
-  const t = state.cursorS * 0.45;
-  const grad = offscreenCtx.createLinearGradient(0, 0, gw, gh);
-  grad.addColorStop(0, "#0b1936");
-  grad.addColorStop(0.55, "#152b54");
-  grad.addColorStop(1, "#091326");
-  offscreenCtx.fillStyle = grad;
-  offscreenCtx.fillRect(0, 0, gw, gh);
+  const hasLiveFrame = Boolean(videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0);
+  if (hasLiveFrame) {
+    const cacheCtx = lastFrameCanvas.getContext("2d");
+    cacheCtx.drawImage(videoEl, 0, 0, lastFrameCanvas.width, lastFrameCanvas.height);
+    state[hasCachedFlagKey] = true;
+    offscreenCtx.drawImage(videoEl, 0, 0, gw, gh);
+  } else if (state[hasCachedFlagKey]) {
+    offscreenCtx.drawImage(lastFrameCanvas, 0, 0, gw, gh);
+  } else {
+    const t = state.cursorS * 0.45;
+    const grad = offscreenCtx.createLinearGradient(0, 0, gw, gh);
+    grad.addColorStop(0, "#0b1936");
+    grad.addColorStop(0.55, "#152b54");
+    grad.addColorStop(1, "#091326");
+    offscreenCtx.fillStyle = grad;
+    offscreenCtx.fillRect(0, 0, gw, gh);
 
-  // Dynamic geometric motion elements that show pixelation differences clearly across levels
-  const cx = ((Math.sin(t) * 0.35 + 0.5) * gw);
-  const cy = ((Math.cos(t * 0.8) * 0.25 + 0.45) * gh);
-  offscreenCtx.fillStyle = accentColor;
-  offscreenCtx.beginPath();
-  offscreenCtx.arc(cx, cy, Math.max(2, gh * 0.16), 0, Math.PI * 2);
-  offscreenCtx.fill();
-
-  offscreenCtx.fillStyle = "rgba(255,255,255,0.82)";
-  for (let i = 0; i < 4; i += 1) {
-    const barW = gw * (0.18 + i * 0.08);
-    offscreenCtx.fillRect(gw * 0.08, gh * (0.2 + i * 0.16), barW, Math.max(1, gh * 0.05));
+    const cx = (Math.sin(t) * 0.35 + 0.5) * gw;
+    const cy = (Math.cos(t * 0.8) * 0.25 + 0.45) * gh;
+    offscreenCtx.fillStyle = accentColor;
+    offscreenCtx.beginPath();
+    offscreenCtx.arc(cx, cy, Math.max(2, gh * 0.16), 0, Math.PI * 2);
+    offscreenCtx.fill();
   }
 
   ctx.clearRect(0, 0, w, h);
   ctx.imageSmoothingEnabled = (sample.level ?? 0) >= 3;
   ctx.drawImage(offscreenPreview, 0, 0, gw, gh, 0, 0, w, h);
 
-  ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+  ctx.fillStyle = "rgba(2, 6, 23, 0.72)";
+  ctx.fillRect(6, h - 24, Math.min(w - 12, labelText.length * 7.4 + 14), 18);
+  ctx.fillStyle = "#ffffff";
   ctx.font = "bold 11px ui-monospace, monospace";
-  ctx.fillText(labelText, 10, h - 10);
+  ctx.fillText(labelText, 12, h - 11);
 
   if (sample.in_stall || sample.in_startup) {
     ctx.fillStyle = sample.in_stall ? "rgba(127, 29, 29, 0.52)" : "rgba(15, 23, 42, 0.56)";
@@ -1347,8 +1412,10 @@ function updateCursor(newCursorS) {
   previewWrapA.classList.toggle("is-stalled", sampleA.in_stall);
   previewWrapB.classList.toggle("is-stalled", sampleB.in_stall);
 
-  drawPreviewFrame(previewCanvasA, sampleA, COLOR_A, `${run.policyA.short} · ${sampleA.bitrate_kbps ?? "—"}k`);
-  drawPreviewFrame(previewCanvasB, sampleB, COLOR_B, `${run.policyB.short} · ${sampleB.bitrate_kbps ?? "—"}k`);
+  syncVideoElement(simVideoA, sampleA);
+  syncVideoElement(simVideoB, sampleB);
+  drawPreviewFrame(previewCanvasA, simVideoA, lastVideoFrameA, "hasFrameA", sampleA, COLOR_A, `${run.policyA.short} · ${sampleA.bitrate_kbps ?? "—"}k`);
+  drawPreviewFrame(previewCanvasB, simVideoB, lastVideoFrameB, "hasFrameB", sampleB, COLOR_B, `${run.policyB.short} · ${sampleB.bitrate_kbps ?? "—"}k`);
   updateBufferTank(tankAWave, tankAVal, sampleA.buffer_s);
   updateBufferTank(tankBWave, tankBVal, sampleB.buffer_s);
 
@@ -1362,6 +1429,8 @@ function stopPlayback() {
     cancelAnimationFrame(state.rafId);
     state.rafId = null;
   }
+  simVideoA?.pause?.();
+  simVideoB?.pause?.();
   playBtn.disabled = false;
   pauseBtn.disabled = true;
 }
@@ -1760,6 +1829,73 @@ function handleTraceCsvFile(file) {
   reader.readAsText(file);
 }
 
+function setSimulationVideo(srcUrl, displayName, isCustom, objectUrlToTrack = null) {
+  if (state.videoObjectUrl && state.videoObjectUrl !== objectUrlToTrack) {
+    URL.revokeObjectURL(state.videoObjectUrl);
+  }
+  state.videoObjectUrl = objectUrlToTrack;
+  state.videoUrl = srcUrl;
+  state.videoIsCustom = isCustom;
+  state.videoName = displayName;
+  state.hasFrameA = false;
+  state.hasFrameB = false;
+  videoResetBtn.hidden = !isCustom;
+  videoStatus.classList.remove("is-error");
+  videoStatus.textContent = isCustom
+    ? `Loaded custom video '${displayName}' — synced to Policy A & B.`
+    : `Video source: bundled sample (${displayName})`;
+
+  for (const vid of [simVideoA, simVideoB]) {
+    if (!vid) continue;
+    vid.pause();
+    vid.src = srcUrl;
+    vid.load();
+  }
+}
+
+async function initBundledSampleVideo() {
+  try {
+    const res = await fetch(SAMPLE_VIDEO_URL);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    state.sampleBlobUrl = URL.createObjectURL(blob);
+    if (!state.videoIsCustom) {
+      setSimulationVideo(state.sampleBlobUrl, "training-ground.mp4", false, null);
+    }
+  } catch {
+    if (!state.videoIsCustom) {
+      setSimulationVideo(SAMPLE_VIDEO_URL, "training-ground.mp4", false, null);
+    }
+  }
+}
+
+function restoreBundledVideo(errorMsg = null) {
+  videoUpload.value = "";
+  setSimulationVideo(state.sampleBlobUrl || SAMPLE_VIDEO_URL, "training-ground.mp4", false, null);
+  if (errorMsg) {
+    videoStatus.textContent = errorMsg;
+    videoStatus.classList.add("is-error");
+  }
+  if (state.lastRun) updateCursor(state.cursorS);
+}
+
+function handleVideoFile(file) {
+  if (!file) return;
+  if (file.size === 0) {
+    videoStatus.textContent = "Video error: uploaded file is empty.";
+    videoStatus.classList.add("is-error");
+    return;
+  }
+  const hasVideoExt = /\.(mp4|webm|ogg|mov|m4v)$/i.test(file.name || "");
+  if (file.type && !file.type.startsWith("video/") && !hasVideoExt) {
+    videoStatus.textContent = "Video error: choose a valid video file (MP4, WebM, MOV, or OGG).";
+    videoStatus.classList.add("is-error");
+    return;
+  }
+  const objectUrl = URL.createObjectURL(file);
+  setSimulationVideo(objectUrl, file.name, true, objectUrl);
+}
+
 function handleVmafCsvFile(file) {
   if (!file) return;
   if (file.size === 0) {
@@ -1889,6 +2025,30 @@ function wireEvents() {
     clearTunnelDrop();
     runSimulation(true);
   });
+
+  videoUpload.addEventListener("change", () => {
+    handleVideoFile(videoUpload.files?.[0]);
+  });
+  videoResetBtn.addEventListener("click", () => {
+    restoreBundledVideo();
+  });
+  setupDropzone(videoDropzone, handleVideoFile);
+
+  for (const vid of [simVideoA, simVideoB]) {
+    if (!vid) continue;
+    const refreshFrame = () => {
+      if (state.lastRun && !state.playing) {
+        updateCursor(state.cursorS);
+      }
+    };
+    vid.addEventListener("loadeddata", refreshFrame);
+    vid.addEventListener("seeked", refreshFrame);
+    vid.addEventListener("error", () => {
+      if (state.videoIsCustom) {
+        restoreBundledVideo(`Video error: browser could not decode '${state.videoName}'. Restored bundled sample.`);
+      }
+    });
+  }
 
   traceUpload.addEventListener("change", () => {
     handleTraceCsvFile(traceUpload.files?.[0]);
@@ -2097,6 +2257,17 @@ function wireEvents() {
     }
   });
 
+  ytBannerClear?.addEventListener("click", () => {
+    youtubeSessionBanner.hidden = true;
+    try {
+      if (typeof chrome !== "undefined" && chrome.storage?.local) {
+        chrome.storage.local.remove([YOUTUBE_CAPTURE_KEY]);
+      }
+    } catch {
+      // Ignore optional storage cleanup errors.
+    }
+  });
+
   // Spotlight radial border tracking
   let pointerPending = false;
   document.addEventListener("pointermove", (ev) => {
@@ -2117,6 +2288,44 @@ function wireEvents() {
       if (state.lastRun) drawTimelineChart(state.lastRun);
     }, 80);
   });
+}
+
+async function loadYoutubeCapture() {
+  try {
+    if (typeof chrome === "undefined" || !chrome.storage?.local) return;
+    const capture = await new Promise((resolve) => {
+      chrome.storage.local.get([YOUTUBE_CAPTURE_KEY], (res) => resolve(res?.[YOUTUBE_CAPTURE_KEY] ?? null));
+    });
+    if (!capture || typeof capture !== "object") return;
+
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const launchedFromYt = params?.get("source") === "youtube";
+    if (!launchedFromYt) return;
+
+    const modeMap = { balanced: "lava_balanced", live: "lava_live", saver: "lava_saver" };
+    if (capture.mode && modeMap[capture.mode] && POLICIES.has(modeMap[capture.mode])) {
+      policyBSelect.value = modeMap[capture.mode];
+    }
+
+    let traceLoadedMsg = "using selected trace profile";
+    if (typeof capture.traceCsv === "string" && capture.traceCsv.trim()) {
+      try {
+        const ytTrace = parseTrace(capture.traceCsv);
+        const traceName = "youtube-live";
+        state.traces.set(traceName, ytTrace);
+        populateSelects();
+        traceSelect.value = traceName;
+        traceLoadedMsg = `loaded ${ytTrace.times.length} captured link samples`;
+      } catch {
+        // Keep existing trace if captured CSV had <2 valid intervals.
+      }
+    }
+
+    ytBannerText.textContent = `${capture.title || "YouTube Video"} (${capture.resolution || "unknown"} · ${Number(capture.bufferS || 0).toFixed(1)}s buf · ${traceLoadedMsg}). Note: copyright stream stays on YouTube; preview uses local/bundled video.`;
+    youtubeSessionBanner.hidden = false;
+  } catch {
+    // Ignore storage lookup errors when running outside extension context.
+  }
 }
 
 async function init() {
@@ -2155,7 +2364,10 @@ async function init() {
 
     syncControlsUI();
     wireEvents();
+    await loadYoutubeCapture();
+    syncControlsUI();
     runSimulation(true);
+    initBundledSampleVideo();
   } catch (err) {
     showEmptyState(`Initialization error: ${err?.message ?? String(err)}`);
     setStatus(`Failed to initialize simulator: ${err?.message ?? String(err)}`, true);

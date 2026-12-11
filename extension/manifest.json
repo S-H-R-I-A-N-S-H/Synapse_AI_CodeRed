@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Smart Streaming Sim",
   "version": "0.1.0",
-  "description": "Simulate how changing network speeds affect data use, picture quality, and buffering.",
+  "description": "Standalone LAVA OTT & ABR playback simulator plus live YouTube buffer & bitrate monitor companion.",
   "permissions": [
     "storage"
   ],
@@ -22,5 +22,30 @@
   "background": {
     "service_worker": "background.js",
     "type": "module"
-  }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*"
+      ],
+      "js": [
+        "content/youtube_monitor.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "engine/*.js",
+        "data/clips.json",
+        "data/traces/*.csv"
+      ],
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*"
+      ]
+    }
+  ]
 }

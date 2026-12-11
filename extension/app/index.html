@@ -64,6 +64,14 @@
         </div>
       </div>
 
+      <div id="youtube-session-banner" class="yt-banner" hidden>
+        <div class="yt-banner-copy">
+          <span class="badge badge-b">YouTube Live Capture</span>
+          <span id="yt-banner-text" class="yt-banner-text">—</span>
+        </div>
+        <button id="yt-banner-clear" type="button" class="btn-secondary btn-compact">Dismiss</button>
+      </div>
+
       <form id="controls-form" class="studio-form">
         <!-- Synchronized native selects (accessible + programmatic binding) -->
         <div class="native-sync sr-only" aria-hidden="true">
@@ -125,30 +133,47 @@
         Assumption: Device profiles cap maximum selectable bitrate (Phone &le; 1500 kbps, Laptop &le; 3000 kbps, TV &le; 6000 kbps) as modeling assumptions, not measured device benchmarks. Client pacing uses MAX_BUFFER = 12.0s.
       </p>
 
-      <div class="uploads-grid">
-        <div class="dropzone" id="trace-dropzone">
-          <label class="dropzone-label" for="trace-upload">
-            <span class="dropzone-title">Network Trace CSV</span>
-            <span class="dropzone-hint">Drop <code>time_s,kbps</code> CSV or click to browse</span>
-            <input id="trace-upload" type="file" accept=".csv,text/csv">
-          </label>
-          <p id="upload-status" class="upload-status" role="status" aria-live="polite"></p>
-        </div>
-
-        <div class="dropzone" id="vmaf-dropzone">
+      <div class="uploads-grid uploads-video-primary">
+        <div class="dropzone video-dropzone" id="video-dropzone">
           <div class="dropzone-top">
-            <label class="dropzone-label" for="vmaf-upload">
-              <span class="dropzone-title">Quality Table CSV (VMAF)</span>
-              <span class="dropzone-hint">Drop <code>clip,level,vmaf</code> CSV or click to browse</span>
-              <input id="vmaf-upload" type="file" accept=".csv,text/csv">
+            <label class="dropzone-label" for="video-upload">
+              <span class="dropzone-title">Upload Video for Simulation</span>
+              <span class="dropzone-hint">Drop any MP4 / WebM / MOV video or click to simulate Policy A vs. LAVA on your own footage (bundled sample active by default)</span>
+              <input id="video-upload" type="file" accept="video/*,.mp4,.webm,.ogg,.mov,.m4v">
             </label>
-            <button id="vmaf-clear-btn" type="button" class="btn-secondary btn-compact" hidden>Use proxy</button>
+            <button id="video-reset-btn" type="button" class="btn-secondary btn-compact" hidden>Use sample video</button>
           </div>
-          <p id="vmaf-status" class="upload-status" role="status" aria-live="polite">Quality scores: proxy</p>
+          <p id="video-status" class="upload-status" role="status" aria-live="polite">Video source: bundled sample (training-ground.mp4)</p>
         </div>
       </div>
 
-      <p id="status" class="status" role="status" aria-live="polite">Loading bundled clips and traces…</p>
+      <details class="advanced-csv">
+        <summary>Advanced: Custom Trace &amp; VMAF CSV Imports (Optional)</summary>
+        <div class="uploads-grid">
+          <div class="dropzone" id="trace-dropzone">
+            <label class="dropzone-label" for="trace-upload">
+              <span class="dropzone-title">Network Trace CSV</span>
+              <span class="dropzone-hint">Drop <code>time_s,kbps</code> CSV or click to browse</span>
+              <input id="trace-upload" type="file" accept=".csv,text/csv">
+            </label>
+            <p id="upload-status" class="upload-status" role="status" aria-live="polite"></p>
+          </div>
+
+          <div class="dropzone" id="vmaf-dropzone">
+            <div class="dropzone-top">
+              <label class="dropzone-label" for="vmaf-upload">
+                <span class="dropzone-title">Quality Table CSV (VMAF)</span>
+                <span class="dropzone-hint">Drop <code>clip,level,vmaf</code> CSV or click to browse</span>
+                <input id="vmaf-upload" type="file" accept=".csv,text/csv">
+              </label>
+              <button id="vmaf-clear-btn" type="button" class="btn-secondary btn-compact" hidden>Use proxy</button>
+            </div>
+            <p id="vmaf-status" class="upload-status" role="status" aria-live="polite">Quality scores: proxy</p>
+          </div>
+        </div>
+      </details>
+
+      <p id="status" class="status" role="status" aria-live="polite">Loading bundled clips, traces, and sample video…</p>
     </section>
 
     <section id="empty-state" class="panel empty-state spotlight-card" hidden aria-live="polite">
@@ -208,8 +233,8 @@
           <section class="panel preview-panel spotlight-card" aria-labelledby="preview-heading">
             <div class="section-head">
               <div>
-                <h2 id="preview-heading">Quality &amp; Stall Preview</h2>
-                <span class="disclaimer">Illustration, not real video</span>
+                <h2 id="preview-heading">Quality &amp; Stall Video Preview</h2>
+                <span class="disclaimer">Real video dynamically scaled by bitrate &amp; buffer (Illustration, not real video ladder)</span>
               </div>
               <div class="view-toggle" role="group" aria-label="Preview layout">
                 <button id="mode-wipe-btn" type="button" class="btn-toggle" aria-pressed="true">Wipe</button>
@@ -249,6 +274,8 @@
                   <span class="wipe-knob">&#8596;</span>
                 </div>
                 <input id="wipe-slider" class="wipe-slider" type="range" min="5" max="95" value="50" aria-label="Before and after policy wipe slider">
+                <video id="sim-video-a" class="sr-only" muted playsinline loop preload="auto" aria-hidden="true"></video>
+                <video id="sim-video-b" class="sr-only" muted playsinline loop preload="auto" aria-hidden="true"></video>
               </div>
             </div>
 

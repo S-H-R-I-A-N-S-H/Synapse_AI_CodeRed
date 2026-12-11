@@ -189,8 +189,8 @@ export function samplePlaybackAt(run, time) {
       phase = "stalled";
     }
   } else {
-    const last = steps[steps.length - 1];
-    bufferS = Math.max(0, last.buffer_s - (t - last.finished_at));
+    const refStep = lastStep ?? steps[steps.length - 1];
+    bufferS = Math.max(0, refStep.buffer_s - (t - refStep.finished_at));
   }
 
   const downloadedS = lastStep ? (lastStep.index + 1) * SECONDS : 0;
