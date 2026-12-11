@@ -1,6 +1,13 @@
-import { LEVELS, baseline, chooseLevel } from "../engine/policy.js";
-import { computePlaybackStats, samplePlaybackAt } from "../engine/score.js";
-import { parseClips, simulate } from "../engine/sim.js";
+import { LEVELS, adaptive, baseline } from "../engine/policy.js";
+import { computePlaybackStats, formatCompareCsv, samplePlaybackAt } from "../engine/score.js";
+import {
+  DEVICE_PROFILES,
+  buildCompareMatrix,
+  parseClips,
+  parseQualityTableCsv,
+  resolveClipQuality,
+  simulate,
+} from "../engine/sim.js";
 import { parseTrace } from "../engine/trace.js";
 
 const BUNDLED_TRACES = ["mobile", "home", "evening"];
@@ -14,8 +21,8 @@ const PREVIEW_GRID_BY_LEVEL = [
 ];
 
 const POLICIES = new Map([
-  ["baseline", { label: "Baseline (Throughput 75%)", short: "Baseline", fn: baseline }],
-  ["adaptive", { label: "Adaptive (Buffer + Complexity)", short: "Adaptive", fn: chooseLevel }],
+  ["baseline", { id: "baseline", label: "Baseline (Throughput 75%)", short: "Baseline", fn: baseline }],
+  ["adaptive", { id: "adaptive", label: "Adaptive (Harmonic + Buffer)", short: "Adaptive", fn: adaptive }],
 ]);
 
 const byId = (id) => document.getElementById(id);
@@ -25,14 +32,21 @@ const clipSelect = byId("clip-select");
 const traceSelect = byId("trace-select");
 const policyASelect = byId("policy-a-select");
 const policyBSelect = byId("policy-b-select");
+const deviceSelect = byId("device-select");
 const runBtn = byId("run-btn");
+
 const traceUpload = byId("trace-upload");
 const uploadStatus = byId("upload-status");
+const vmafUpload = byId("vmaf-upload");
+const vmafClearBtn = byId("vmaf-clear-btn");
+const vmafStatus = byId("vmaf-status");
 const statusEl = byId("status");
 const emptyStateEl = byId("empty-state");
 const emptyMessageEl = byId("empty-message");
 const resultsEl = byId("results");
 
+const qualitySourceBadge = byId("quality-source-badge");
+const deviceBadge = byId("device-badge");
 const summaryLabelA = byId("summary-label-a");
 const summaryLabelB = byId("summary-label-b");
 const summaryCardsEl = byId("summary-cards");
@@ -62,9 +76,16 @@ const readoutNet = byId("readout-net");
 const readoutA = byId("readout-a");
 const readoutB = byId("readout-b");
 
+const compareSubtitle = byId("compare-subtitle");
+const compareBody = byId("compare-body");
+const exportCsvBtn = byId("export-csv-btn");
+
 let clips = {};
 const traces = new Map();
 let uploadedTraceCount = 0;
+let importedQualityTable = null;
+let importedQualityFilename = "";
+let compareRows = [];
 let currentView = null;
 let cursorS = 0;
 let playbackSpeed = 1;
@@ -86,6 +107,11 @@ function setStatus(message, isError = false) {
 function setUploadStatus(message, isError = false) {
   uploadStatus.textContent = message;
   uploadStatus.classList.toggle("error", isError);
+}
+
+function setVmafStatus(message, isError = false) {
+  vmafStatus.textContent = message;
+  vmafStatus.classList.toggle("error", isError);
 }
 
 function showEmptyState(message) {
@@ -184,10 +210,12 @@ function tickPlayback(nowMs) {
   rafId = requestAnimationFrame(tickPlayback);
 }
 
-function renderSummary(runA, runB, policyA, policyB) {
+function renderSummary(runA, runB, policyA, policyB, deviceProfile, qualitySource) {
   const statsA = computePlaybackStats(runA);
   const statsB = computePlaybackStats(runB);
 
+  qualitySourceBadge.textContent = qualitySource;
+  deviceBadge.textContent = deviceProfile.label;
   summaryLabelA.textContent = `A: ${policyA.label}`;
   summaryLabelB.textContent = `B: ${policyB.label}`;
   colAHeader.textContent = `A: ${policyA.short}`;
@@ -196,6 +224,10 @@ function renderSummary(runA, runB, policyA, policyB) {
   legendB.textContent = `B: ${policyB.short}`;
   previewTitleA.textContent = `A: ${policyA.short}`;
   previewTitleB.textContent = `B: ${policyB.short}`;
+
+  const qualityLabel = qualitySource === "imported VMAF"
+    ? "Mean quality (imported VMAF)"
+    : "Mean quality (proxy)";
 
   const cardsSpec = [
     {
@@ -206,7 +238,7 @@ function renderSummary(runA, runB, policyA, policyB) {
       delta: (d) => formatSigned(d, 2, " MB"),
     },
     {
-      title: "Mean quality (proxy)",
+      title: qualityLabel,
       a: runA.summary.quality,
       b: runB.summary.quality,
       fmt: (v) => `${v.toFixed(2)} / 100`,
@@ -314,6 +346,45 @@ function renderSummary(runA, runB, policyA, policyB) {
   summaryBody.replaceChildren(...rows);
 }
 
+function renderCompareView(deviceProfile) {
+  compareRows = buildCompareMatrix({
+    clips,
+    traces,
+    policies: [...POLICIES.values()],
+    deviceProfile,
+    qualityTable: importedQualityTable,
+  });
+
+  compareSubtitle.textContent =
+    `${compareRows.length} runs · device: ${deviceProfile.label} (assumed cap)`;
+
+  const trNodes = compareRows.map((row) => {
+    const tr = document.createElement("tr");
+    const cells = [
+      row.policyId,
+      row.clip,
+      row.trace,
+      row.qualitySource,
+      row.quality.toFixed(2),
+      row.transferredMb.toFixed(2),
+      row.qualityPerMb.toFixed(3),
+      row.startupS.toFixed(2),
+      String(row.stallCount),
+      row.totalStallS.toFixed(2),
+      `${(row.rebufferRatio * 100).toFixed(2)}%`,
+      String(row.qualitySwitches),
+    ];
+    for (const val of cells) {
+      const td = document.createElement("td");
+      td.textContent = val;
+      tr.append(td);
+    }
+    return tr;
+  });
+
+  compareBody.replaceChildren(...trNodes);
+}
+
 function buildBufferSeries(run) {
   const steps = run.steps;
   if (steps.length === 0) return [];
@@ -340,9 +411,19 @@ function buildBufferSeries(run) {
       playing = true;
     }
   }
-  const last = steps[steps.length - 1];
   points.push([run.ended_at, 0]);
   return points;
+}
+
+function maxInSeries(values, floor, mapFn = (v) => v) {
+  let max = floor;
+  for (let i = 0; i < values.length; i += 1) {
+    const val = mapFn(values[i]);
+    if (Number.isFinite(val) && val > max) {
+      max = val;
+    }
+  }
+  return max;
 }
 
 function drawTimeline() {
@@ -362,15 +443,17 @@ function drawTimeline() {
 
   const left = 54;
   const right = width - 14;
-  const trackHeight = Math.max(54, Math.floor((height - 96) / 3));
+  const trackHeight = Math.max(50, Math.floor((height - 108) / 3));
   const rowGap = trackHeight + 34;
   const trackTop = (row) => 20 + row * rowGap;
   const x = (t) => left + ((right - left) * Math.min(duration, Math.max(0, t))) / duration;
 
-  const allSteps = [...runA.steps, ...runB.steps];
-  const networkMax = Math.max(1, ...trace.rates);
-  const bufferMax = Math.max(1, ...allSteps.map((s) => s.buffer_s));
-  const rateMax = Math.max(...LEVELS);
+  const networkMax = maxInSeries(trace.rates, 1);
+  const bufferMax = Math.max(
+    maxInSeries(runA.steps, 1, (s) => s.buffer_s),
+    maxInSeries(runB.steps, 1, (s) => s.buffer_s)
+  );
+  const rateMax = maxInSeries(LEVELS, 1);
 
   const tracks = [
     ["Bandwidth (kbps)", networkMax.toFixed(0), networkMax],
@@ -379,7 +462,6 @@ function drawTimeline() {
   ];
   const y = (row, val) => trackTop(row) + trackHeight * (1 - val / tracks[row][2]);
 
-  // Shade stall intervals across the buffer & bitrate tracks before drawing lines.
   const stallSeries = [
     { run: runA, fill: "rgba(255, 151, 133, 0.22)", tickColor: "#81bcf5", tickYOffset: 6 },
     { run: runB, fill: "rgba(255, 151, 133, 0.22)", tickColor: "#b9e482", tickYOffset: 3 },
@@ -434,10 +516,8 @@ function drawTimeline() {
   ]);
   drawPolyline(netPoints, 0, "#e0bd74");
 
-  const bufferA = buildBufferSeries(runA);
-  const bufferB = buildBufferSeries(runB);
-  drawPolyline(bufferA, 1, "#81bcf5", false);
-  drawPolyline(bufferB, 1, "#b9e482", true);
+  drawPolyline(buildBufferSeries(runA), 1, "#81bcf5", false);
+  drawPolyline(buildBufferSeries(runB), 1, "#b9e482", true);
 
   const bitratePoints = (run) =>
     run.steps.flatMap((s) => {
@@ -447,7 +527,6 @@ function drawTimeline() {
   drawPolyline(bitratePoints(runA), 2, "#81bcf5", false);
   drawPolyline(bitratePoints(runB), 2, "#b9e482", true);
 
-  // Cursor vertical rule and axis labels.
   const cx = x(cursorS);
   timelineCtx.strokeStyle = "#f3f5f2";
   timelineCtx.lineWidth = 1.25;
@@ -487,16 +566,13 @@ function drawPreview(canvasEl, metaEl, sample, wallMs) {
   offscreenPreview.width = gw;
   offscreenPreview.height = gh;
 
-  // Procedural animated sports-pitch scene (blockier at lower bitrates).
   const t = sample.playbackTimeS;
   offscreenCtx.fillStyle = "#183324";
   offscreenCtx.fillRect(0, 0, gw, gh);
 
-  // Sky / stadium band
   offscreenCtx.fillStyle = "#142230";
   offscreenCtx.fillRect(0, 0, gw, Math.max(2, Math.floor(gh * 0.28)));
 
-  // Pitch stripes & center line
   offscreenCtx.fillStyle = "#204731";
   for (let i = 0; i < 6; i += 2) {
     const sx = Math.floor((i * gw) / 6);
@@ -505,7 +581,6 @@ function drawPreview(canvasEl, metaEl, sample, wallMs) {
   offscreenCtx.fillStyle = "#c7e0cf";
   offscreenCtx.fillRect(Math.floor(gw * 0.5), Math.floor(gh * 0.28), Math.max(1, Math.floor(gw * 0.02)), gh);
 
-  // Moving players & ball driven by playbackTimeS (freezes during stalls!).
   const ballX = gw * (0.5 + 0.34 * Math.sin(t * 1.15));
   const ballY = gh * (0.62 + 0.18 * Math.cos(t * 2.1));
   const p1X = gw * (0.35 + 0.18 * Math.sin(t * 0.9));
@@ -524,12 +599,10 @@ function drawPreview(canvasEl, metaEl, sample, wallMs) {
   offscreenCtx.fillStyle = "#f3f5f2";
   offscreenCtx.fillRect(Math.round(ballX - ballR), Math.round(ballY - ballR), ballR * 2, ballR * 2);
 
-  // Blit pixelated low-res frame sharply onto the preview canvas.
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(offscreenPreview, 0, 0, width, height);
   ctx.imageSmoothingEnabled = true;
 
-  // Stall or startup buffering spinner overlay.
   if (sample.isStalling || sample.phase === "buffering") {
     ctx.fillStyle = "rgba(10, 17, 23, 0.62)";
     ctx.fillRect(0, 0, width, height);
@@ -621,19 +694,21 @@ function runSimulation() {
   const traceKey = traceSelect.value;
   const policyAKey = policyASelect.value;
   const policyBKey = policyBSelect.value;
+  const deviceKey = deviceSelect.value;
 
-  const clip = clips[clipKey];
+  const rawClip = clips[clipKey];
   const trace = traces.get(traceKey);
   const policyA = POLICIES.get(policyAKey);
   const policyB = POLICIES.get(policyBKey);
+  const deviceProfile = DEVICE_PROFILES[deviceKey];
 
-  if (!clip || !trace || !policyA || !policyB) {
-    showEmptyState("Select a valid clip, network trace, and both policies.");
-    setStatus("Select a valid clip, network trace, and both policies.", true);
+  if (!rawClip || !trace || !policyA || !policyB || !deviceProfile) {
+    showEmptyState("Select a valid clip, network trace, device profile, and policies.");
+    setStatus("Select a valid clip, network trace, device profile, and policies.", true);
     return;
   }
 
-  if (clip.segments.length === 0) {
+  if (rawClip.segments.length === 0) {
     showEmptyState(`Clip "${clipKey}" has 0 segments to simulate.`);
     setStatus(`Clip "${clipKey}" has no segments.`, true);
     return;
@@ -641,8 +716,22 @@ function runSimulation() {
 
   runBtn.disabled = true;
   try {
-    const runA = simulate({ clip, trace, policy: policyA.fn });
-    const runB = simulate({ clip, trace, policy: policyB.fn });
+    const { clip: effectiveClip, qualitySource } = resolveClipQuality(rawClip, importedQualityTable);
+    if (importedQualityTable) {
+      if (qualitySource === "imported VMAF") {
+        setVmafStatus(`Quality scores: imported VMAF (${importedQualityFilename}) for "${clipKey}".`);
+      } else {
+        setVmafStatus(
+          `Quality scores: proxy ("${importedQualityFilename}" incomplete for "${clipKey}"; fell back to proxy).`
+        );
+      }
+    } else {
+      setVmafStatus("Quality scores: proxy");
+    }
+
+    const simOpts = { maxLevel: deviceProfile.maxLevel };
+    const runA = simulate({ clip: effectiveClip, trace, policy: policyA.fn, options: simOpts });
+    const runB = simulate({ clip: effectiveClip, trace, policy: policyB.fn, options: simOpts });
 
     const duration = Math.max(1, Math.ceil(Math.max(runA.ended_at, runB.ended_at)));
     currentView = { clipKey, traceKey, trace, runA, runB, duration };
@@ -655,13 +744,20 @@ function runSimulation() {
     playBtn.disabled = false;
     pauseBtn.disabled = true;
 
-    renderSummary(runA, runB, policyA, policyB);
+    renderSummary(runA, runB, policyA, policyB, deviceProfile, qualitySource);
     renderAtCursor();
+    renderCompareView(deviceProfile);
 
     setStatus(
-      `Simulated ${runA.steps.length} segments of "${clipKey}" on "${traceKey}".`
+      `Simulated ${runA.steps.length} segments of "${clipKey}" on "${traceKey}" (${deviceProfile.label}, ${qualitySource}).`
     );
-    saveSelection({ clip: clipKey, trace: traceKey, policyA: policyAKey, policyB: policyBKey });
+    saveSelection({
+      clip: clipKey,
+      trace: traceKey,
+      policyA: policyAKey,
+      policyB: policyBKey,
+      device: deviceKey,
+    });
   } catch (error) {
     showEmptyState(`Simulation error: ${error.message}`);
     setStatus(`Simulation failed: ${error.message}`, true);
@@ -678,6 +774,12 @@ async function handleTraceUpload(event) {
   try {
     const text = await file.text();
     const parsed = parseTrace(text);
+    // Validate that the trace can actually complete simulation before committing to traces.
+    for (const clip of Object.values(clips)) {
+      if (clip.segments.length > 0) {
+        simulate({ clip, trace: parsed, policy: baseline });
+      }
+    }
     uploadedTraceCount += 1;
     const key = `upload:${uploadedTraceCount}`;
     const displayName = `Uploaded: ${file.name}`;
@@ -691,6 +793,48 @@ async function handleTraceUpload(event) {
   } finally {
     traceUpload.value = "";
   }
+}
+
+async function handleVmafUpload(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+
+  stopPlayback();
+  try {
+    const text = await file.text();
+    const parsedTable = parseQualityTableCsv(text);
+    importedQualityTable = parsedTable;
+    importedQualityFilename = file.name;
+    vmafClearBtn.hidden = false;
+    setVmafStatus(`Imported quality table "${file.name}".`);
+    runSimulation();
+  } catch (error) {
+    setVmafStatus(`Invalid quality CSV "${file.name}": ${error.message}`, true);
+  } finally {
+    vmafUpload.value = "";
+  }
+}
+
+function handleClearVmaf() {
+  importedQualityTable = null;
+  importedQualityFilename = "";
+  vmafClearBtn.hidden = true;
+  setVmafStatus("Quality scores: proxy");
+  runSimulation();
+}
+
+function handleExportCompareCsv() {
+  if (!compareRows.length) return;
+  const csv = formatCompareCsv(compareRows);
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `smart-streaming-compare-${deviceSelect.value}.csv`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function init() {
@@ -727,6 +871,11 @@ async function init() {
     }));
     populateSelect(policyASelect, policyOptions, saved?.policyA ?? "baseline");
     populateSelect(policyBSelect, policyOptions, saved?.policyB ?? "adaptive");
+    populateSelect(
+      deviceSelect,
+      Object.values(DEVICE_PROFILES).map(({ id, label }) => ({ value: id, label })),
+      saved?.device ?? "tv"
+    );
 
     runBtn.disabled = false;
     runSimulation();
@@ -741,7 +890,15 @@ form.addEventListener("submit", (event) => {
   runSimulation();
 });
 
+clipSelect.addEventListener("change", runSimulation);
+traceSelect.addEventListener("change", runSimulation);
+policyASelect.addEventListener("change", runSimulation);
+policyBSelect.addEventListener("change", runSimulation);
+deviceSelect.addEventListener("change", runSimulation);
 traceUpload.addEventListener("change", handleTraceUpload);
+vmafUpload.addEventListener("change", handleVmafUpload);
+vmafClearBtn.addEventListener("click", handleClearVmaf);
+exportCsvBtn.addEventListener("click", handleExportCompareCsv);
 
 playBtn.addEventListener("click", startPlayback);
 pauseBtn.addEventListener("click", stopPlayback);

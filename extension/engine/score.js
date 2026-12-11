@@ -240,3 +240,72 @@ export function formatStepsCsv(clipName, policyRuns) {
   }
   return lines.join("\n") + "\n";
 }
+
+function escapeCsvCell(value) {
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Format Compare matrix rows (every policy x clip x trace) to CSV.
+ * @param {readonly {
+ *   policyId: string,
+ *   policyLabel: string,
+ *   clip: string,
+ *   trace: string,
+ *   deviceId: string,
+ *   qualitySource: string,
+ *   quality: number,
+ *   transferredMb: number,
+ *   qualityPerMb: number,
+ *   startupS: number,
+ *   stallCount: number,
+ *   totalStallS: number,
+ *   rebufferRatio: number,
+ *   qualitySwitches: number,
+ * }[]} rows
+ * @returns {string}
+ */
+export function formatCompareCsv(rows) {
+  const header = [
+    "policy",
+    "clip",
+    "trace",
+    "device",
+    "quality_source",
+    "mean_quality",
+    "data_used_mb",
+    "quality_per_mb",
+    "startup_delay_s",
+    "stall_count",
+    "total_stall_s",
+    "rebuffer_pct",
+    "quality_switches",
+  ];
+  const lines = [header.join(",")];
+  for (const row of rows) {
+    lines.push(
+      [
+        row.policyId,
+        row.clip,
+        row.trace,
+        row.deviceId,
+        row.qualitySource,
+        roundHalfToEven(row.quality, 4),
+        roundHalfToEven(row.transferredMb, 4),
+        roundHalfToEven(row.qualityPerMb, 4),
+        roundHalfToEven(row.startupS, 4),
+        row.stallCount,
+        roundHalfToEven(row.totalStallS, 4),
+        roundHalfToEven(row.rebufferRatio * 100, 4),
+        row.qualitySwitches,
+      ]
+        .map(escapeCsvCell)
+        .join(",")
+    );
+  }
+  return lines.join("\n") + "\n";
+}

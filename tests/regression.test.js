@@ -172,17 +172,17 @@ test("Regression: candidate chooseLevel is genuinely distinct from baseline", ()
   assert.equal(baseline(lowBufState), 3);
   assert.equal(chooseLevel(lowBufState), 0);
 
-  // 2. High complexity + healthy buffer + strong quality gain steps up vs baseline.
-  const highMotionState = {
+  // 2. Healthy buffer (>= 12s) uses 0.85 safety factor vs baseline 0.75.
+  const healthyState = {
     segment_index: 10,
     complexity: 0.85,
     quality: [34, 44, 59, 80, 93],
     buffer_s: 16,
-    recent_kbps: [6600, 6600, 6600], // 0.75 * 6600 = 4950 (baseline=3), 0.92 * 6600 = 6072 (candidate=4)
+    recent_kbps: [7100, 7100, 7100], // 0.75 * 7100 = 5325 (baseline=3), 0.85 * 7100 = 6035 (adaptive=4)
     previous_level: 3,
   };
-  assert.equal(baseline(highMotionState), 3);
-  assert.equal(chooseLevel(highMotionState), 4);
+  assert.equal(baseline(healthyState), 3);
+  assert.equal(chooseLevel(healthyState), 4);
 });
 
 test("Regression: positive and negative roundHalfToEven edge cases match Python round()", () => {
@@ -304,4 +304,17 @@ test("Regression: computePlaybackStats and samplePlaybackAt report stalls, switc
   assert.equal(endSample.phase, "ended");
   assert.equal(endSample.isStalling, false);
   assertClose(endSample.bufferS, 0);
+});
+
+test("Regression: 10,000-row CSV trace parses and simulates without stack overflow or NaN", () => {
+  const rows = ["time_s,kbps"];
+  for (let i = 0; i < 10000; i += 1) {
+    rows.push(`${i},${2000 + (i % 7) * 500}`);
+  }
+  const trace = parseTrace(rows.join("\n"));
+  assert.equal(trace.times.length, 10000);
+  const res = simulate({ clip: clips.football, trace, policy: baseline });
+  assert.equal(res.steps.length, 150);
+  assert.ok(Number.isFinite(res.ended_at));
+  assert.ok(Number.isFinite(res.summary.quality_per_mb));
 });

@@ -35,17 +35,38 @@
           <span>Policy B</span>
           <select id="policy-b-select" name="policyB" required></select>
         </label>
+        <label class="field">
+          <span>Device profile</span>
+          <select id="device-select" name="device" required></select>
+        </label>
         <div class="field field-action">
           <button id="run-btn" type="submit">Run</button>
         </div>
       </form>
 
-      <div class="upload-row">
-        <label class="upload-control">
-          <span>Upload custom trace CSV (<code>time_s,kbps</code>)</span>
-          <input id="trace-upload" type="file" accept=".csv,text/csv">
-        </label>
-        <p id="upload-status" class="upload-status" role="status" aria-live="polite"></p>
+      <p class="assumption-note" id="device-assumption">
+        Assumption: Device profiles cap maximum selectable bitrate (Phone &le; 1500 kbps, Laptop &le; 3000 kbps, TV &le; 6000 kbps) as modeling assumptions, not measured device benchmarks.
+      </p>
+
+      <div class="uploads-grid">
+        <div class="upload-box">
+          <label class="upload-control">
+            <span>Upload network trace CSV (<code>time_s,kbps</code>)</span>
+            <input id="trace-upload" type="file" accept=".csv,text/csv">
+          </label>
+          <p id="upload-status" class="upload-status" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="upload-box">
+          <div class="upload-inline">
+            <label class="upload-control">
+              <span>Import quality table CSV (<code>clip,level,vmaf</code>)</span>
+              <input id="vmaf-upload" type="file" accept=".csv,text/csv">
+            </label>
+            <button id="vmaf-clear-btn" type="button" class="btn-secondary" hidden>Use proxy</button>
+          </div>
+          <p id="vmaf-status" class="upload-status" role="status" aria-live="polite">Quality scores: proxy</p>
+        </div>
       </div>
 
       <p id="status" class="status" role="status" aria-live="polite">Loading bundled clips and traces…</p>
@@ -61,6 +82,8 @@
         <div class="section-head">
           <h2 id="summary-heading">Summary Comparison</h2>
           <p class="summary-legend">
+            <span class="badge" id="quality-source-badge">proxy</span>
+            <span class="badge" id="device-badge">tv</span>
             <span class="badge badge-a" id="summary-label-a">Policy A</span>
             <span class="badge badge-b" id="summary-label-b">Policy B</span>
           </p>
@@ -141,7 +164,7 @@
         <div class="cursor-readout" id="cursor-readout">
           <div class="readout-cell">
             <span class="readout-label">Cursor</span>
-            <strong id="readout-time">0.0 s</strong>
+            <strong id="readout-time">0.00 s</strong>
           </div>
           <div class="readout-cell">
             <span class="readout-label">Network</span>
@@ -155,6 +178,37 @@
             <span class="readout-label col-b">Policy B</span>
             <strong id="readout-b">—</strong>
           </div>
+        </div>
+      </section>
+
+      <section class="panel compare-panel" aria-labelledby="compare-heading">
+        <div class="section-head">
+          <div>
+            <h2 id="compare-heading">Compare View (All Policies &times; Clips &times; Traces)</h2>
+            <p class="compare-subtitle" id="compare-subtitle">—</p>
+          </div>
+          <button id="export-csv-btn" type="button" class="btn-secondary">Export Compare CSV</button>
+        </div>
+        <div class="table-wrap">
+          <table id="compare-table">
+            <thead>
+              <tr>
+                <th scope="col">Policy</th>
+                <th scope="col">Clip</th>
+                <th scope="col">Trace</th>
+                <th scope="col">Quality source</th>
+                <th scope="col">Mean quality</th>
+                <th scope="col">Data (MB)</th>
+                <th scope="col">Quality / MB</th>
+                <th scope="col">Startup (s)</th>
+                <th scope="col">Stalls</th>
+                <th scope="col">Stall time (s)</th>
+                <th scope="col">Stalled (%)</th>
+                <th scope="col">Switches</th>
+              </tr>
+            </thead>
+            <tbody id="compare-body"></tbody>
+          </table>
         </div>
       </section>
     </div>

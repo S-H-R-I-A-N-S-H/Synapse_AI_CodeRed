@@ -70,14 +70,19 @@ test("app/index.html is MV3 CSP-compliant with no inline scripts, handlers, or C
   assert.ok(fs.existsSync(path.join(EXT_DIR, "app", "app.css")));
   assert.ok(fs.existsSync(path.join(EXT_DIR, "app", "app.js")));
 
-  // Required controls, summary area, preview panel, and chart area exist.
+  // Required controls, summary area, preview panel, chart area, device & VMAF & compare views exist.
   for (const id of [
     "clip-select",
     "trace-select",
     "policy-a-select",
     "policy-b-select",
+    "device-select",
+    "device-assumption",
     "run-btn",
     "trace-upload",
+    "vmaf-upload",
+    "vmaf-clear-btn",
+    "quality-source-badge",
     "summary-cards",
     "summary-body",
     "preview-a",
@@ -86,13 +91,24 @@ test("app/index.html is MV3 CSP-compliant with no inline scripts, handlers, or C
     "play-btn",
     "pause-btn",
     "time-slider",
+    "compare-table",
+    "compare-body",
+    "export-csv-btn",
   ]) {
     assert.ok(html.includes(`id="${id}"`), `Missing element #${id}`);
   }
   assert.ok(html.includes("Illustration, not real video"), "Missing preview disclaimer");
+  assert.ok(html.includes("modeling assumptions"), "Missing device assumption disclosure");
 
   const appJs = fs.readFileSync(path.join(EXT_DIR, "app", "app.js"), "utf8");
   assert.doesNotMatch(appJs, /innerHTML|outerHTML|insertAdjacentHTML/, "must render user text with textContent only");
+  assert.match(appJs, /imported VMAF/);
+  assert.match(appJs, /proxy/);
+  for (const listenerTarget of ["clipSelect", "traceSelect", "policyASelect", "policyBSelect", "deviceSelect"]) {
+    assert.match(appJs, new RegExp(`${listenerTarget}\\.addEventListener\\(["']change["']`), `${listenerTarget} must cancel/rerun on change`);
+  }
+  const appCss = fs.readFileSync(path.join(EXT_DIR, "app", "app.css"), "utf8");
+  assert.match(appCss, /min-width:\s*0/, "grid items must set min-width: 0 to prevent horizontal overflow");
 });
 
 test("all ES module imports and relative data fetch URLs resolve on disk", () => {
