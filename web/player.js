@@ -80,12 +80,17 @@
     }
 
     video.addEventListener("loadedmetadata", () => {
-        if (!resChip) return;
-        if (video.videoWidth > 0 && video.videoHeight > 0) {
-            resChip.textContent = `${video.videoWidth}×${video.videoHeight}`;
-            resChip.hidden = false;
-        } else {
-            resChip.hidden = true;
+        if (resChip) {
+            if (video.videoWidth > 0 && video.videoHeight > 0) {
+                resChip.textContent = `${video.videoWidth}×${video.videoHeight}`;
+                resChip.hidden = false;
+            } else {
+                resChip.hidden = true;
+            }
+        }
+        if (sources.high !== sample.high && Number.isFinite(video.duration) && video.duration > 0 && video.duration < 6.5) {
+            status.textContent = "This clip is shorter than 6.5 seconds; the 6-second slowdown won't trigger.";
+            notify("warning", "Clip too short", "Choose a video longer than 6 seconds to see the simulated stall.");
         }
     });
 
@@ -93,6 +98,7 @@
     lower.addEventListener("click", () => start("low"));
     stopButton.addEventListener("click", () => {
         stop();
+        video.currentTime = 0;
         status.textContent = "Stopped. Select a quality to start again.";
     });
     video.addEventListener("timeupdate", () => {

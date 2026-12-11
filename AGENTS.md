@@ -80,12 +80,13 @@ When improving or adding viewer-facing controls or charts in `web/`:
 > **Agents:** Update this board when starting a task and immediately after finishing a task.
 
 ### In Progress
-- *(None — Algorithm & Telemetry track Tasks 1–5 complete!)*
+- *(None — Algorithm, Telemetry, and UI Tracks complete!)*
 
 ### Next Tasks
-- [ ] **UI Track (Teammate)**: Enhance Replay Desk (`web/`) with non-technical explanations, flowcharts, illustrations, and interactive viewer controls consuming the telemetry API (`candidate.explanations`, `config`, `modes`).
+- *(None — Ready for hackathon demo & presentation)*
 
 ### Completed
+- [x] **UI Track (Phases 1 & 2)**: Fixed inspector stall/buffer labels, wired LAVA `mode` + `data_cap_mb` + 1-click demo presets, added 3-view timeline chart (`Bitrate & Network`, `Buffer Depth`, `Cumulative Stalls`), added Play/Prev/Next/Jump-to-Diff scrubber controls, per-segment LAVA explainer, and live "How LAVA Chooses Each Segment" visual flowchart in `web/` (`index.html`, `desk.css`, `replay.js`, `player.js`).
 - [x] **Task 5 — Benchmark Suite & Trade-Off Report**: Added `benchmark.py` and verified Baseline vs. LAVA (`live`, `balanced`, `saver`, capped) across `news`, `football`, `animation` × `home.csv`, `mobile.csv`, `evening.csv` plus synthetic 80% cliff and high-jitter traces (`~0.03–0.05 ms/seg` decision latency).
 - [x] **Task 4 — Explainability & Telemetry Contract (for UI Teammate)**: Implemented `explain_step()` in `policy.py` (8 `reason_code`s, `plain_english`, `factors`, `score_breakdown`, `counterfactual`) and wired `mode`, `data_cap_mb`, and `explanations` into `desk.py` `/replay`. Verified with 17/17 unit tests and live `/replay` HTTP 200/400 checks.
 - [x] **Task 3 — Viewer Modes & Data-Budget Pacing**: Added `LAVAController` and `make_policy(mode, data_cap_mb, total_segments)` in `policy.py` with online Lagrangian dual $\lambda_t$ pacing and hard reserve feasibility mask. Verified with 15/15 unit tests (`tests/test_policy.py`, `tests/test_sim_and_trace.py`) and `sim.py`.

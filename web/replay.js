@@ -889,6 +889,52 @@ function renderLavaExplainer(cursor) {
             </div>
         </div>
     `;
+
+    const flowEl = byId("lava-flowchart");
+    if (flowEl) {
+        const f = exp.factors;
+        const rc = exp.reason_code;
+        const motionDriver = rc === "MARGINAL_UTILITY_CAP" || rc === "OPTIMAL_QUALITY";
+        const netDriver = rc === "VOLATILITY_HEADROOM" || rc === "COLD_START_GUARD";
+        const bufDriver = rc === "STALL_RISK_GUARD" || rc === "VOLATILITY_HEADROOM";
+        const budgetDriver = rc === "DATA_BUDGET_PACING" || rc === "DATA_BUDGET_CAP_MASK" || rc === "MARGINAL_UTILITY_CAP";
+
+        const motionText = f.complexity >= 0.7 ? "High action — extra bits help" : (f.complexity <= 0.3 ? "Calm scene — save data" : "Moderate motion");
+        const netText = f.cv > 0.30 ? "Fluctuating — safety discount" : "Steady connection";
+        const bufText = f.buffer_s < 4.5 ? "Low — protecting playback" : "Healthy cushion";
+        const budgetText = f.lam_mb > 0 ? `Pacing active (λ=${f.lam_mb.toFixed(2)})` : `Mode: ${f.mode}`;
+
+        flowEl.innerHTML = `
+            <div class="flow-inputs">
+                <div class="flow-node ${motionDriver ? "is-driver" : ""}">
+                    <span class="flow-node-title">1. Scene Motion</span>
+                    <span class="flow-node-val">${(f.complexity * 100).toFixed(0)}% Complexity</span>
+                    <span class="flow-node-sub">${escapeHtml(motionText)}</span>
+                </div>
+                <div class="flow-node ${netDriver ? "is-driver" : ""}">
+                    <span class="flow-node-title">2. Network Safety</span>
+                    <span class="flow-node-val">${f.c_safe_kbps} kbps</span>
+                    <span class="flow-node-sub">${escapeHtml(netText)} (CV ${f.cv.toFixed(2)})</span>
+                </div>
+                <div class="flow-node ${bufDriver ? "is-driver" : ""}">
+                    <span class="flow-node-title">3. Buffer Guard</span>
+                    <span class="flow-node-val">${f.buffer_s.toFixed(1)} s ready</span>
+                    <span class="flow-node-sub">${escapeHtml(bufText)} → ${f.projected_post_dl_buffer_s.toFixed(1)} s</span>
+                </div>
+                <div class="flow-node ${budgetDriver ? "is-driver" : ""}">
+                    <span class="flow-node-title">4. Data Budget</span>
+                    <span class="flow-node-val">${escapeHtml(f.mode.toUpperCase())}</span>
+                    <span class="flow-node-sub">${escapeHtml(budgetText)}</span>
+                </div>
+            </div>
+            <div class="flow-arrow" aria-hidden="true">&rarr;</div>
+            <div class="flow-output">
+                <span class="lava-reason-badge">${escapeHtml(rc)}</span>
+                <div class="flow-output-kbps">${exp.selected_bitrate_kbps} kbps</div>
+                <p class="lava-plain">${escapeHtml(exp.plain_english)}</p>
+            </div>
+        `;
+    }
 }
 
 function updateInspector(cursor) {
