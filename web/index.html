@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Streaming Replay Desk</title>
+<link rel="stylesheet" href="/desk.css">
+<script src="/replay.js" defer></script>
+<script src="/player.js" defer></script>
+</head>
+<body>
+<header><span>PLAYBACK ENGINEERING</span><h1>Streaming Replay Desk</h1></header>
+<main>
+  <section class="lesson" aria-labelledby="lesson-title">
+    <div class="lesson-screen">
+      <video id="sample-video" playsinline muted preload="auto" aria-label="Animated football training drill">
+        <source src="/media/training-ground.mp4" type="video/mp4">
+      </video>
+      <p id="playback-overlay" hidden>Buffering · waiting for the next chunk</p>
+    </div>
+    <div>
+      <h2 id="lesson-title">Can the match keep playing?</h2>
+      <p>The player has 6 seconds ready when the connection slows. The next chunk takes 9 seconds in high quality or 3 seconds in lower quality.</p>
+      <div class="play-choices">
+        <button type="button" id="play-high">Play high quality</button>
+        <button type="button" id="play-low">Play lower quality</button>
+        <button type="button" id="pause-demo" disabled>Stop</button>
+      </div>
+      <p id="lesson-status" role="status">Try both choices under the same simulated slowdown.</p>
+      <details>
+        <summary>Try your own video</summary>
+        <label>Original video <input id="own-high" type="file" accept="video/*"></label>
+        <label>Lower-quality copy of the same video <input id="own-low" type="file" accept="video/*" disabled></label>
+        <button type="button" id="use-sample" hidden>Use bundled sample</button>
+      </details>
+    </div>
+  </section>
+  <h2 class="lab-title">Compare playback policies</h2>
+  <p>Compare policies on simulated segment profiles and network traces.</p>
+  <form id="controls">
+    <label>Segment profile <select id="clip" required></select></label>
+    <label>Network trace <select id="trace" required></select></label>
+    <button type="submit">Run replay</button>
+  </form>
+  <p id="status" role="status">Loading clips and traces…</p>
+  <section id="results" hidden aria-label="Replay results">
+    <table>
+      <caption>Playback comparison</caption>
+      <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th><th scope="col">Candidate</th></tr></thead>
+      <tbody id="metrics"></tbody>
+    </table>
+    <section class="timeline" aria-labelledby="timeline-title">
+      <h2 id="timeline-title">Playback timeline</h2>
+      <p class="legend"><span class="baseline">Baseline</span><span class="candidate">Candidate</span><span class="stall">Stall</span></p>
+      <canvas id="chart" role="img" aria-label="Aligned network bandwidth, buffer, and selected quality tracks with stall markers. Use the time slider for exact values."></canvas>
+      <label class="scrubber">Inspect time <input id="time" type="range" min="0" max="1" step="0.1" value="0"><output id="readout" for="time"></output></label>
+    </section>
+  </section>
+</main>
+</body>
+</html>
