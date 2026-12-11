@@ -61,6 +61,9 @@ let drawProgress = 1;
 let animFrameId = null;
 let kpiAnimFrameId = null;
 let prevKpiValues = [];
+let pendingKpiTargets = null;
+let pendingGraphAnimation = false;
+let revealObserver = null;
 
 function prefersReducedMotion() {
     return typeof window !== "undefined" &&
@@ -435,7 +438,13 @@ function renderSummaryCards(data) {
         </article>
     `).join("");
 
-    animateKpiNumbers(cards);
+    const kpiSec = byId("sec-kpis");
+    if (kpiSec && !kpiSec.hidden && (kpiSec.classList.contains("is-visible") || isInViewport(kpiSec))) {
+        pendingKpiTargets = null;
+        animateKpiNumbers(cards);
+    } else {
+        pendingKpiTargets = cards;
+    }
 }
 
 function renderMetricsTable(data) {
@@ -1053,6 +1062,113 @@ function handleChartClick(event) {
     draw();
 }
 
+function isInViewport(el) {
+    if (!el || typeof el.getBoundingClientRect !== "function" || typeof window === "undefined" || !window.innerHeight) {
+        return true;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.top < window.innerHeight * 0.94 && rect.bottom > 0;
+}
+
+function revealElement(el) {
+    if (!el || el.hidden) return;
+    if (!el.classList.contains("is-visible")) {
+        el.classList.add("is-visible");
+    }
+    if (el.id === "sec-kpis" && pendingKpiTargets) {
+        const targets = pendingKpiTargets;
+        pendingKpiTargets = null;
+        animateKpiNumbers(targets);
+    }
+    if (el.id === "sec-analytics") {
+        const inspector = byId("sec-inspector");
+        if (inspector) {
+            inspector.classList.add("is-visible");
+            if (!inspector.classList.contains("cards-settled")) {
+                setTimeout(() => inspector.classList.add("cards-settled"), 550);
+            }
+        }
+        if (pendingGraphAnimation) {
+            pendingGraphAnimation = false;
+            startGraphAnimation();
+        }
+    }
+}
+
+function observeReveals() {
+    if (typeof document.querySelectorAll !== "function") return;
+    const sections = Array.from(document.querySelectorAll(".reveal-section"));
+    const resultsEl = byId("results");
+    if (!sections.length) return;
+
+    const isSectionReady = sec => {
+        if (sec.hidden) return false;
+        if (resultsEl?.hidden && resultsEl.contains?.(sec)) return false;
+        return true;
+    };
+
+    if (prefersReducedMotion() || typeof IntersectionObserver !== "function") {
+        sections.forEach(sec => {
+            if (isSectionReady(sec)) revealElement(sec);
+        });
+        return;
+    }
+
+    if (!revealObserver) {
+        revealObserver = new IntersectionObserver(entries => {
+            entries.forEach(entry => {
+                if (entry.isIntersecting && isSectionReady(entry.target)) {
+                    revealElement(entry.target);
+                    revealObserver.unobserve(entry.target);
+                }
+            });
+        }, { threshold: 0.12, rootMargin: "0px 0px -36px 0px" });
+    }
+
+    sections.forEach(sec => {
+        if (isSectionReady(sec) && !sec.classList.contains("is-visible")) {
+            if (isInViewport(sec)) {
+                revealElement(sec);
+            } else {
+                revealObserver.observe(sec);
+            }
+        }
+    });
+}
+
+function initScrollParallax() {
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    const rootStyle = document.documentElement?.style;
+    if (!rootStyle) return;
+
+    let ticking = false;
+    const updateScrollVars = () => {
+        ticking = false;
+        if (prefersReducedMotion()) {
+            rootStyle.setProperty("--scroll-y", "0px");
+            rootStyle.setProperty("--scroll-progress", "0");
+            return;
+        }
+        const scrollY = window.scrollY || window.pageYOffset || 0;
+        const docHeight = (document.documentElement?.scrollHeight || 0) - (window.innerHeight || 0);
+        const progress = docHeight > 0 ? Math.min(1, Math.max(0, scrollY / docHeight)) : 0;
+        rootStyle.setProperty("--scroll-y", `${scrollY.toFixed(1)}px`);
+        rootStyle.setProperty("--scroll-progress", progress.toFixed(4));
+    };
+
+    window.addEventListener("scroll", () => {
+        if (!ticking) {
+            ticking = true;
+            if (typeof requestAnimationFrame === "function") {
+                requestAnimationFrame(updateScrollVars);
+            } else {
+                updateScrollVars();
+            }
+        }
+    }, { passive: true });
+    updateScrollVars();
+}
+
 async function run(userTriggered = false) {
     const button = controls.querySelector("button[type='submit']");
     const btnLabel = button?.querySelector?.(".btn-label");
@@ -1095,18 +1211,26 @@ async function run(userTriggered = false) {
 
         if (skeleton) skeleton.hidden = true;
         resultsEl.hidden = false;
-        resultsEl.classList.remove("is-entering");
-        void resultsEl.offsetWidth;
-        resultsEl.classList.add("is-entering");
 
         renderSummaryCards(data);
         renderMetricsTable(data);
         renderAnalysis(data);
+        observeReveals();
 
         byId("status").textContent =
             `${data.baseline.steps.length} segments simulated on "${clipName}" (${traceName} trace).`;
         setBadge("ready", "Analytics Ready");
-        startGraphAnimation();
+
+        const graphPanel = byId("sec-analytics");
+        if (!graphPanel || graphPanel.classList.contains("is-visible") || isInViewport(graphPanel)) {
+            pendingGraphAnimation = false;
+            startGraphAnimation();
+        } else {
+            drawProgress = 0;
+            pendingGraphAnimation = true;
+            draw();
+        }
+
         if (userTriggered) {
             showToast("success", "Replay completed", `${clipName} on ${traceName} trace (${data.baseline.steps.length} segments).`);
         }
@@ -1132,37 +1256,9 @@ async function run(userTriggered = false) {
     }
 }
 
-function initNavigation() {
-    const nav = byId("side-nav");
-    if (!nav || typeof nav.querySelectorAll !== "function") return;
-    const links = Array.from(nav.querySelectorAll(".nav-link"));
-    const setActive = sectionId => {
-        links.forEach(link => {
-            link.classList.toggle("is-active", link.getAttribute("data-section") === sectionId);
-        });
-    };
-
-    links.forEach(link => {
-        link.addEventListener("click", () => {
-            setActive(link.getAttribute("data-section"));
-        });
-    });
-
-    if (typeof IntersectionObserver === "function") {
-        const observer = new IntersectionObserver(entries => {
-            const visible = entries.find(entry => entry.isIntersecting);
-            if (visible?.target?.id) setActive(visible.target.id);
-        }, { rootMargin: "-25% 0px -60% 0px", threshold: 0.05 });
-
-        links.forEach(link => {
-            const target = byId(link.getAttribute("data-section"));
-            if (target) observer.observe(target);
-        });
-    }
-}
-
 async function start() {
-    initNavigation();
+    initScrollParallax();
+    observeReveals();
     try {
         setBadge("running", "Loading Profiles…");
         const options = await request();
