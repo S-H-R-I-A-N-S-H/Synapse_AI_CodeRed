@@ -266,3 +266,89 @@ def baseline(state: State) -> int:
 def choose_level(state: State) -> int:
     level, _ = decide_level(state, mode="balanced")
     return int(level)
+
+
+@dataclass(frozen=True)
+class StepRecord:
+    state: State
+    context: DecisionContext
+    lam_mb: float
+    budget_max_level: int
+
+
+class LAVAController:
+    """Stateful LAVA session controller supporting viewer modes and MB data-cap pacing."""
+
+    def __init__(
+        self,
+        mode: str = "balanced",
+        data_cap_mb: float | None = None,
+        total_segments: int | None = None,
+    ) -> None:
+        self.params = get_mode_params(mode)
+        self.mode = self.params.name
+        if data_cap_mb is not None:
+            if not math.isfinite(data_cap_mb) or data_cap_mb <= 0:
+                raise ValueError("data_cap_mb must be a positive finite number.")
+            if total_segments is None or total_segments < 1:
+                raise ValueError("total_segments >= 1 is required when data_cap_mb is set.")
+            self.data_cap_mb: float | None = float(data_cap_mb)
+            self.total_segments: int | None = int(total_segments)
+            self.remaining_mb: float | None = float(data_cap_mb)
+            avg_allowance = self.remaining_mb / self.total_segments
+            self.lam_mb = max(0.0, 0.25 * (1.0 - avg_allowance / 1.5))
+        else:
+            self.data_cap_mb = None
+            self.total_segments = total_segments
+            self.remaining_mb = None
+            self.lam_mb = 0.0
+        self.history: list[StepRecord] = []
+
+    def _budget_max_level(self, segment_index: int) -> int:
+        if self.remaining_mb is None or self.total_segments is None:
+            return len(LEVELS) - 1
+        n_rem = max(1, self.total_segments - segment_index)
+        max_seg_mb = max(
+            SEGMENT_SIZES_MB[0],
+            self.remaining_mb - (n_rem - 1) * SEGMENT_SIZES_MB[0],
+        )
+        allowed = [idx for idx, size in enumerate(SEGMENT_SIZES_MB) if size <= max_seg_mb + 1e-9]
+        return allowed[-1] if allowed else 0
+
+    def __call__(self, state: State) -> int:
+        max_allowed = self._budget_max_level(state.segment_index)
+        level, ctx = decide_level(
+            state,
+            mode=self.mode,
+            lam_mb=self.lam_mb,
+            max_allowed_level=max_allowed,
+        )
+        self.history.append(
+            StepRecord(
+                state=state,
+                context=ctx,
+                lam_mb=self.lam_mb,
+                budget_max_level=max_allowed,
+            )
+        )
+        if self.remaining_mb is not None and self.total_segments is not None:
+            chosen_mb = SEGMENT_SIZES_MB[level]
+            n_rem = max(1, self.total_segments - state.segment_index)
+            if n_rem > 1:
+                b_bar_rem = max(
+                    SEGMENT_SIZES_MB[0],
+                    (self.remaining_mb - chosen_mb) / (n_rem - 1),
+                )
+                grad = (chosen_mb - b_bar_rem) / max(b_bar_rem, 0.15)
+                self.lam_mb = min(5.0, max(0.0, self.lam_mb + 0.12 * grad))
+            self.remaining_mb = max(0.0, self.remaining_mb - chosen_mb)
+        return int(level)
+
+
+def make_policy(
+    mode: str = "balanced",
+    data_cap_mb: float | None = None,
+    total_segments: int | None = None,
+) -> LAVAController:
+    """Create a configured LAVA policy callable for sim.replay()."""
+    return LAVAController(mode=mode, data_cap_mb=data_cap_mb, total_segments=total_segments)

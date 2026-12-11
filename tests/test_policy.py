@@ -1,7 +1,19 @@
+from pathlib import Path
 import unittest
 
-from clips import LEVELS
-from policy import State, choose_level, decide_level, estimate_safe_bandwidth, get_mode_params
+from clips import LEVELS, read_clips
+from policy import (
+    LAVAController,
+    State,
+    choose_level,
+    decide_level,
+    estimate_safe_bandwidth,
+    get_mode_params,
+    make_policy,
+)
+from score import summarize
+from sim import replay
+from trace import read_trace
 
 
 class PolicyTests(unittest.TestCase):
@@ -80,6 +92,55 @@ class PolicyTests(unittest.TestCase):
         self.assertAlmostEqual(c1, 780.0)
         self.assertEqual(cv1, 0.35)
         self.assertFalse(cliff1)
+
+    def test_viewer_modes_order_data_consumption_and_work_with_replay(self):
+        clip = read_clips(Path("data/clips.json"))["football"]
+        trace = read_trace(Path("data/traces/home.csv"))
+
+        live_play = replay(clip, trace, make_policy("live"))
+        bal_play = replay(clip, trace, make_policy("balanced"))
+        saver_play = replay(clip, trace, make_policy("saver"))
+
+        live_sum = summarize(live_play)
+        bal_sum = summarize(bal_play)
+        saver_sum = summarize(saver_play)
+
+        self.assertEqual(live_sum.rebuffer_ratio, 0.0)
+        self.assertEqual(bal_sum.rebuffer_ratio, 0.0)
+        self.assertEqual(saver_sum.rebuffer_ratio, 0.0)
+        self.assertGreaterEqual(live_sum.transferred_mb, bal_sum.transferred_mb)
+        self.assertGreater(bal_sum.transferred_mb, saver_sum.transferred_mb)
+        self.assertGreater(saver_sum.quality_per_mb, live_sum.quality_per_mb)
+
+    def test_data_cap_pacing_respects_budget_and_prioritizes_complex_segments(self):
+        clip = read_clips(Path("data/clips.json"))["football"]
+        trace = read_trace(Path("data/traces/home.csv"))
+
+        cap_mb = 120.0
+        controller = make_policy("balanced", data_cap_mb=cap_mb, total_segments=len(clip.segments))
+        play = replay(clip, trace, controller)
+        summary = summarize(play)
+
+        self.assertLessEqual(summary.transferred_mb, cap_mb + 1e-6)
+        self.assertEqual(summary.rebuffer_ratio, 0.0)
+        self.assertEqual(len(controller.history), len(clip.segments))
+
+    def test_tight_data_cap_below_minimum_falls_back_to_level_zero(self):
+        clip = read_clips(Path("data/clips.json"))["news"]
+        trace = read_trace(Path("data/traces/home.csv"))
+
+        # 150 segments * 0.15 MB = 22.5 MB irreducible minimum; 10 MB cap must safely pick 0
+        controller = LAVAController("balanced", data_cap_mb=10.0, total_segments=len(clip.segments))
+        play = replay(clip, trace, controller)
+        self.assertTrue(all(step.level == 0 for step in play.steps))
+
+    def test_invalid_controller_args_raise_value_error(self):
+        with self.assertRaises(ValueError):
+            make_policy("balanced", data_cap_mb=0.0, total_segments=10)
+        with self.assertRaises(ValueError):
+            make_policy("balanced", data_cap_mb=-5.0, total_segments=10)
+        with self.assertRaises(ValueError):
+            make_policy("balanced", data_cap_mb=50.0, total_segments=None)
 
 
 if __name__ == "__main__":
