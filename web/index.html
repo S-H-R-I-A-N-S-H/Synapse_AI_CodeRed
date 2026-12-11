@@ -90,11 +90,14 @@
                 <button type="button" id="pause-demo" class="btn btn-ghost btn-sm" disabled>Stop</button>
               </div>
               <details class="upload-box">
-                <summary>Upload custom pair</summary>
-                <p class="upload-hint">Choose a clip &gt;6s and a compressed copy.</p>
+                <summary>Upload your own video</summary>
+                <p class="upload-hint">Choose one video &gt;6s. A compressed 360p Low Quality version is generated automatically using FFmpeg.</p>
                 <div class="upload-fields">
-                  <label class="field">Original <input id="own-high" type="file" accept="video/*"></label>
-                  <label class="field">Lower-quality <input id="own-low" type="file" accept="video/*"></label>
+                  <label class="field">Original video <input id="own-high" type="file" accept="video/*"></label>
+                </div>
+                <div id="upload-progress" class="upload-progress" hidden role="status" aria-live="polite">
+                  <span id="upload-spinner" class="spinner is-cyan" aria-hidden="true"></span>
+                  <span id="upload-progress-text"></span>
                 </div>
                 <button type="button" id="use-sample" class="btn btn-ghost btn-sm" hidden>Restore bundled sample</button>
               </details>
@@ -154,16 +157,27 @@
           <h2 id="config-title">Simulation Setup</h2>
           <a href="#sec-analytics" class="circle-arrow-link" aria-label="View timeline chart">&rarr;</a>
         </div>
-        <form id="controls" class="config-form rail-form">
+        <form id="controls" class="config-form rail-form" novalidate>
           <div class="rail-form-grid">
-            <label class="field">
+            <label class="field rail-field-full">
               <span>Video Profile</span>
               <select id="clip" required></select>
             </label>
-            <label class="field">
-              <span>Network</span>
-              <select id="trace" required></select>
-            </label>
+            <div class="field trace-field rail-field-full">
+              <span id="trace-label">Network Condition</span>
+              <select id="trace" class="sr-only" tabindex="-1" aria-hidden="true" required></select>
+              <div class="trace-picker" id="trace-picker">
+                <button type="button" id="trace-trigger" class="trace-trigger" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="trace-label trace-trigger-title">
+                  <span id="trace-trigger-icon" class="trace-icon" aria-hidden="true"></span>
+                  <span class="trace-trigger-copy">
+                    <span id="trace-trigger-title" class="trace-title">Loading…</span>
+                    <span id="trace-trigger-desc" class="trace-desc"></span>
+                  </span>
+                  <span class="trace-caret" aria-hidden="true"></span>
+                </button>
+                <div id="trace-menu" class="trace-menu glass" role="listbox" aria-labelledby="trace-label" hidden></div>
+              </div>
+            </div>
             <label class="field">
               <span>LAVA Mode</span>
               <select id="mode" required></select>

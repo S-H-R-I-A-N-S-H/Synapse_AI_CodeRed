@@ -7,7 +7,45 @@ const tooltip = byId("chart-tooltip");
 const badge = byId("analytics-badge");
 const badgeText = byId("analytics-badge-text");
 
-const MAX_BUFFER_SCALE = 12;
+const MAX_BUFFER_SCALE = 16;
+
+const TRACE_META = {
+    mobile: {
+        label: "Weak Internet",
+        desc: "Slow & unstable speed · Frequent buffering risk",
+        tone: "is-weak",
+        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20v-4"/><path d="M9 20v-8" opacity=".35"/><path d="M14 20v-12" opacity=".35"/><path d="M19 20V4" opacity=".35"/></svg>',
+    },
+    home: {
+        label: "Stable Wi-Fi",
+        desc: "Consistent fast speed · Smooth playback",
+        tone: "is-stable",
+        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>',
+    },
+    evening: {
+        label: "Busy Network",
+        desc: "Fluctuating speed · Variable playback",
+        tone: "is-busy",
+        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+    },
+    custom: {
+        label: "Custom Network",
+        desc: "User-supplied CSV bandwidth trace",
+        tone: "is-busy",
+        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+    },
+};
+
+function getTraceMeta(key) {
+    if (TRACE_META[key]) return TRACE_META[key];
+    const title = key ? key.charAt(0).toUpperCase() + key.slice(1) : "Network";
+    return {
+        label: title,
+        desc: "Network bandwidth trace",
+        tone: "is-busy",
+        icon: TRACE_META.evening.icon,
+    };
+}
 
 const POLICIES = [
     { key: "baseline", label: "Baseline", color: "#ef4444", dashed: false },
@@ -70,6 +108,7 @@ let prevKpiValues = [];
 let pendingKpiTargets = null;
 let pendingGraphAnimation = false;
 let revealObserver = null;
+let lastCompletedConfig = null;
 
 function prefersReducedMotion() {
     return typeof window !== "undefined" &&
@@ -179,12 +218,25 @@ function buildCumulativeSeries(steps, totalDuration) {
 
 function cumulativeAt(points, time) {
     if (!points.length) return 0;
-    if (time <= points[0][0]) return points[0][1];
+    if (time <= points[0][0]) {
+        let idx = 0;
+        while (idx + 1 < points.length && Math.abs(points[idx + 1][0] - points[0][0]) < 1e-9) {
+            idx += 1;
+        }
+        return points[idx][1];
+    }
     for (let i = 1; i < points.length; i++) {
         const [t1, y1] = points[i];
-        if (time <= t1) {
+        if (Math.abs(t1 - time) < 1e-9) {
+            let idx = i;
+            while (idx + 1 < points.length && Math.abs(points[idx + 1][0] - t1) < 1e-9) {
+                idx += 1;
+            }
+            return points[idx][1];
+        }
+        if (time < t1) {
             const [t0, y0] = points[i - 1];
-            if (t1 === t0) return y1;
+            if (Math.abs(t1 - t0) < 1e-9) return y1;
             const ratio = (time - t0) / (t1 - t0);
             return y0 + ratio * (y1 - y0);
         }
@@ -195,10 +247,15 @@ function cumulativeAt(points, time) {
 function buildBitrateSeries(steps, totalDuration) {
     if (!steps.length || !replay?.levels) return [[0, 0]];
     const points = [];
+    let prevKbps = null;
     for (const step of steps) {
         const kbps = replay.levels[step.level] || 0;
+        if (prevKbps !== null && step.started_at > points[points.length - 1][0]) {
+            points.push([step.started_at, prevKbps]);
+        }
         points.push([step.started_at, kbps]);
         points.push([step.finished_at, kbps]);
+        prevKbps = kbps;
     }
     const lastKbps = replay.levels[steps[steps.length - 1].level] || 0;
     if (totalDuration > points[points.length - 1][0]) {
@@ -207,11 +264,50 @@ function buildBitrateSeries(steps, totalDuration) {
     return points;
 }
 
-function buildBufferSeries(steps, totalDuration) {
+function buildBufferSeries(steps, totalDuration, playbackStart = 0) {
     if (!steps.length) return [[0, 0]];
     const points = [[0, 0]];
+    let prevBuf = 0;
+    let prevFinished = 0;
+    let playing = false;
+
     for (const step of steps) {
-        points.push([step.finished_at, step.buffer_s || 0]);
+        const start = step.started_at;
+        const finish = step.finished_at;
+        const endBuf = step.buffer_s || 0;
+        const stall = step.stall_s || 0;
+
+        if (!playing) {
+            if (start > prevFinished) {
+                points.push([start, prevBuf]);
+            }
+            points.push([finish, prevBuf]);
+            points.push([finish, endBuf]);
+            if (playbackStart > 0 ? finish >= playbackStart - 1e-6 : endBuf > 0) {
+                playing = true;
+            }
+        } else {
+            if (start > prevFinished + 1e-6) {
+                const capLevel = Math.max(0, prevBuf - (start - prevFinished));
+                points.push([start, capLevel]);
+            }
+            if (stall > 0) {
+                const stallStart = Math.max(start, finish - stall);
+                points.push([stallStart, 0]);
+                points.push([finish, 0]);
+            } else {
+                const preArrival = Math.max(0, endBuf - 4);
+                points.push([finish, preArrival]);
+            }
+            points.push([finish, endBuf]);
+        }
+        prevBuf = endBuf;
+        prevFinished = finish;
+    }
+
+    const drainEnd = prevFinished + prevBuf;
+    if (prevBuf > 0 && drainEnd > prevFinished) {
+        points.push([drainEnd, 0]);
     }
     if (totalDuration > points[points.length - 1][0]) {
         points.push([totalDuration, 0]);
@@ -258,7 +354,8 @@ function policySnapshotAt(key, cursor) {
     const active = current || upcoming || last;
     const bitrate = (current || upcoming) ? replay.levels[active.level] : null;
     const qualityScore = active ? active.quality : null;
-    const buffer = last ? last.buffer_s : 0;
+    const bufSeries = seriesMap.buffer?.[key] || [];
+    const buffer = bufSeries.length ? cumulativeAt(bufSeries, cursor) : (last ? last.buffer_s : 0);
     const stallActive = Boolean(
         current && current.stall_s > 0 && cursor >= (current.finished_at - current.stall_s)
     );
@@ -632,6 +729,31 @@ function buildInsightCard({ name, direction, baseVal, candVal, better, unit, dec
     `;
 }
 
+function countSwitches(steps) {
+    let switches = 0;
+    for (let i = 1; i < steps.length; i++) {
+        if (steps[i].level !== steps[i - 1].level) switches += 1;
+    }
+    return switches;
+}
+
+function meanBitrateKbps(steps, levels) {
+    if (!steps.length || !levels?.length) return 0;
+    return steps.reduce((sum, s) => sum + (levels[s.level] || 0), 0) / steps.length;
+}
+
+function meanBuffer(steps) {
+    if (!steps.length) return 0;
+    return steps.reduce((sum, s) => sum + (s.buffer_s || 0), 0) / steps.length;
+}
+
+function minPlayingBuffer(steps, playbackStart = 0) {
+    const postStart = steps.filter(s => s.finished_at > playbackStart);
+    const sample = postStart.length ? postStart : steps;
+    if (!sample.length) return 0;
+    return Math.min(...sample.map(s => s.stall_s > 0 ? 0 : Math.max(0, (s.buffer_s || 0) - 4)));
+}
+
 function renderAnalysis(data) {
     const container = byId("analysis-content");
     if (!container) return;
@@ -641,41 +763,79 @@ function renderAnalysis(data) {
         return;
     }
 
+    const baseSteps = data.baseline.steps;
+    const candSteps = data.candidate.steps;
     const baseSum = data.baseline.summary;
     const candSum = data.candidate.summary;
-    const baseStall = totalStall(data.baseline.steps);
-    const candStall = totalStall(data.candidate.steps);
+    const baseStall = totalStall(baseSteps);
+    const candStall = totalStall(candSteps);
 
     const stallDelta = baseStall - candStall;
     const dataDelta = baseSum.transferred_mb - candSum.transferred_mb;
     const qualDelta = candSum.quality - baseSum.quality;
     const startDelta = baseSum.startup_s - candSum.startup_s;
+    const qPerMbDelta = candSum.quality_per_mb - baseSum.quality_per_mb;
 
-    setAnalysisStatus(`Analyzed · ${data.baseline.steps.length} segments`, false);
+    const baseSwitches = countSwitches(baseSteps);
+    const candSwitches = countSwitches(candSteps);
+    const baseAvgKbps = meanBitrateKbps(baseSteps, data.levels);
+    const candAvgKbps = meanBitrateKbps(candSteps, data.levels);
 
-    let bannerTag = "Balanced Match";
+    const baseAvgBuf = meanBuffer(baseSteps);
+    const candAvgBuf = meanBuffer(candSteps);
+    const baseMinBuf = minPlayingBuffer(baseSteps, data.baseline.playback_start || 0);
+    const candMinBuf = minPlayingBuffer(candSteps, data.candidate.playback_start || 0);
+
+    setAnalysisStatus(`Analyzed · ${baseSteps.length} segments`, false);
+
+    // Weighted net advantage score anchored strictly to measured deltas
+    const lavaScore =
+        (stallDelta >= 0.05 ? 2.5 : stallDelta <= -0.05 ? -2.5 : 0) +
+        (stallDelta * 0.5) +
+        (qualDelta / 6.0) +
+        (dataDelta / Math.max(25, baseSum.transferred_mb * 0.25)) +
+        (startDelta / 2.0);
+
+    let bannerTag = "Balanced Performance";
     let bannerTagClass = "";
-    let bannerText = "Both policies produced closely matched playback metrics on this trace.";
+    let bannerText = "Baseline and LAVA performed within close margins across buffering, quality, and data usage on this trace.";
 
-    if (stallDelta > 0.2 && qualDelta < -0.25) {
-        bannerTag = "Smoothness Priority";
+    if (lavaScore >= 0.6) {
+        bannerTag = "LAVA Advantage";
         bannerTagClass = "is-green";
-        bannerText = `Candidate cut buffering by ${stallDelta.toFixed(2)} s, trading ${Math.abs(qualDelta).toFixed(2)} quality pts for steady playback.`;
-    } else if (stallDelta >= 0 && dataDelta > 1 && qualDelta < -0.25) {
-        bannerTag = "Data Efficient";
-        bannerTagClass = "is-green";
-        bannerText = `Candidate saved ${dataDelta.toFixed(2)} MB and started ${startDelta > 0.05 ? startDelta.toFixed(2) + " s faster" : "smoothly"} on simpler scenes.`;
-    } else if (stallDelta >= -0.05 && qualDelta >= -0.25 && (startDelta > 0.05 || dataDelta > 0.1 || stallDelta > 0.05)) {
-        bannerTag = "Candidate Ahead";
-        bannerTagClass = "is-green";
-        bannerText = "Candidate improved responsiveness or efficiency without increasing buffering or losing picture quality.";
-    } else if (stallDelta < -0.2 || (qualDelta < -0.5 && stallDelta <= 0.05)) {
+        const wins = [];
+        if (stallDelta > 0.05) wins.push(`${stallDelta.toFixed(2)} s less buffering`);
+        if (startDelta > 0.05) wins.push(`${startDelta.toFixed(2)} s faster startup`);
+        if (dataDelta > 0.5) wins.push(`${dataDelta.toFixed(2)} MB less data`);
+        if (qualDelta > 0.25) wins.push(`+${qualDelta.toFixed(2)} quality pts`);
+        const tradeoffNote = qualDelta < -0.25
+            ? `, trading ${Math.abs(qualDelta).toFixed(2)} quality pts`
+            : (dataDelta < -1 ? `, using ${Math.abs(dataDelta).toFixed(2)} MB extra data` : "");
+        bannerText = wins.length
+            ? `LAVA led overall with ${wins.join(", ")}${tradeoffNote}.`
+            : `LAVA achieved higher overall streaming efficiency (${qPerMbDelta >= 0 ? "+" : ""}${qPerMbDelta.toFixed(3)} q/MB).`;
+    } else if (lavaScore <= -0.6 || (stallDelta < -0.2 && qualDelta < -0.25)) {
         bannerTag = "Baseline Advantage";
         bannerTagClass = "is-base";
-        bannerText = stallDelta < -0.2
-            ? `Baseline experienced ${Math.abs(stallDelta).toFixed(2)} s less buffering than Candidate on this trace.`
-            : `Baseline achieved ${Math.abs(qualDelta).toFixed(2)} higher quality pts with equal buffering.`;
+        const wins = [];
+        if (stallDelta < -0.05) wins.push(`${Math.abs(stallDelta).toFixed(2)} s less buffering`);
+        if (qualDelta < -0.25) wins.push(`+${Math.abs(qualDelta).toFixed(2)} quality pts`);
+        if (dataDelta < -0.5) wins.push(`${Math.abs(dataDelta).toFixed(2)} MB less data`);
+        if (startDelta < -0.05) wins.push(`${Math.abs(startDelta).toFixed(2)} s faster startup`);
+        bannerText = wins.length
+            ? `Baseline led overall on this trace with ${wins.join(", ")}.`
+            : "Baseline maintained higher quality efficiency across these segments.";
     }
+
+    const switchExplain = candSwitches < baseSwitches
+        ? `LAVA made fewer quality shifts (${candSwitches} vs ${baseSwitches} switches) for steadier visual resolution.`
+        : (candSwitches > baseSwitches
+            ? `LAVA adjusted bitrate ${candSwitches} times (vs ${baseSwitches}) across ${candAvgKbps.toFixed(0)} kbps avg vs ${baseAvgKbps.toFixed(0)} kbps.`
+            : `Both policies switched quality tiers ${candSwitches} times.`);
+
+    const bufExplainImproved = `LAVA held a ${(candAvgBuf - baseAvgBuf).toFixed(1)} s deeper buffer on average (min floor ${candMinBuf.toFixed(1)} s vs ${baseMinBuf.toFixed(1)} s).`;
+    const bufExplainWorse = `Baseline held a ${(baseAvgBuf - candAvgBuf).toFixed(1)} s deeper buffer on average (min floor ${baseMinBuf.toFixed(1)} s vs ${candMinBuf.toFixed(1)} s).`;
+    const bufExplainTied = `Both kept similar buffer depth (min floor LAVA ${candMinBuf.toFixed(1)} s vs Baseline ${baseMinBuf.toFixed(1)} s).`;
 
     const cardsHtml = [
         buildInsightCard({
@@ -686,8 +846,8 @@ function renderAnalysis(data) {
             better: "lower",
             unit: "s",
             decimals: 2,
-            explainImproved: "Candidate adapted bitrate earlier to avoid stalls.",
-            explainWorse: "Baseline held buffer slightly better during drops.",
+            explainImproved: "LAVA adapted bitrate earlier to protect playback continuity.",
+            explainWorse: "Baseline experienced less total rebuffering on this network trace.",
             explainTied: baseStall === 0 ? "Zero buffering stalls for both policies." : "Both policies stalled for the same duration.",
         }),
         buildInsightCard({
@@ -698,9 +858,9 @@ function renderAnalysis(data) {
             better: "lower",
             unit: "s",
             decimals: 2,
-            explainImproved: "Candidate kept initial chunks light for faster start.",
-            explainWorse: "Baseline reached the 8s start target slightly sooner.",
-            explainTied: "Both reached the 8s playback target at the same speed.",
+            explainImproved: "LAVA chose lighter initial segments to begin playback sooner.",
+            explainWorse: "Baseline filled the initial startup buffer slightly faster.",
+            explainTied: "Both policies started playback in virtually identical time.",
         }),
         buildInsightCard({
             name: "Data Usage",
@@ -710,8 +870,8 @@ function renderAnalysis(data) {
             better: "lower",
             unit: "MB",
             decimals: 2,
-            explainImproved: "Candidate avoided overspending bits on low-gain scenes.",
-            explainWorse: "Candidate downloaded more data across higher tiers.",
+            explainImproved: "LAVA avoided overspending bits where visual gains were small.",
+            explainWorse: "LAVA transferred more MB to sustain higher average bitrate tiers.",
             explainTied: "Both policies transferred nearly identical total data.",
         }),
         buildInsightCard({
@@ -722,31 +882,65 @@ function renderAnalysis(data) {
             better: "higher",
             unit: "pts",
             decimals: 2,
-            explainImproved: "Candidate captured higher average proxy quality.",
-            explainWorse: "Baseline stayed at higher bitrates longer.",
+            explainImproved: "LAVA delivered higher average proxy picture quality.",
+            explainWorse: "Baseline stayed at higher bitrate rungs more often.",
             explainTied: "Both achieved virtually identical visual quality.",
+        }),
+        buildInsightCard({
+            name: "Average Bitrate & Switches",
+            direction: `${candSwitches} vs ${baseSwitches} switches`,
+            baseVal: baseAvgKbps,
+            candVal: candAvgKbps,
+            better: "higher",
+            unit: "kbps",
+            decimals: 0,
+            explainImproved: switchExplain,
+            explainWorse: switchExplain,
+            explainTied: switchExplain,
+        }),
+        buildInsightCard({
+            name: "Playback Buffer Depth",
+            direction: "Higher cushion",
+            baseVal: baseAvgBuf,
+            candVal: candAvgBuf,
+            better: "higher",
+            unit: "s",
+            decimals: 2,
+            explainImproved: bufExplainImproved,
+            explainWorse: bufExplainWorse,
+            explainTied: bufExplainTied,
         }),
     ].join("");
 
     const bufPhrase = Math.abs(stallDelta) < 0.05
         ? (baseStall === 0 ? "Neither policy experienced buffering (0.00 s)" : `Both had similar buffering (~${candStall.toFixed(2)} s)`)
-        : (stallDelta > 0 ? `Candidate reduced buffering by ${stallDelta.toFixed(2)} s` : `Baseline had ${Math.abs(stallDelta).toFixed(2)} s less buffering`);
+        : (stallDelta > 0 ? `LAVA reduced buffering by ${stallDelta.toFixed(2)} s` : `Baseline had ${Math.abs(stallDelta).toFixed(2)} s less buffering`);
+
+    const startPhrase = Math.abs(startDelta) < 0.05
+        ? `startup was identical (${candSum.startup_s.toFixed(2)} s)`
+        : (startDelta > 0 ? `LAVA started ${startDelta.toFixed(2)} s faster` : `Baseline started ${Math.abs(startDelta).toFixed(2)} s faster`);
 
     const dataPhrase = Math.abs(dataDelta) < 0.1
         ? "both used virtually the same data"
-        : (dataDelta > 0 ? `Candidate used ${dataDelta.toFixed(2)} MB less data` : `Baseline used ${Math.abs(dataDelta).toFixed(2)} MB less data`);
+        : (dataDelta > 0 ? `LAVA used ${dataDelta.toFixed(2)} MB less data` : `Baseline used ${Math.abs(dataDelta).toFixed(2)} MB less data`);
 
     const qualPhrase = Math.abs(qualDelta) < 0.25
         ? "picture quality was nearly identical"
-        : (qualDelta > 0 ? `Candidate scored ${qualDelta.toFixed(2)} pts higher in quality` : `Baseline scored ${Math.abs(qualDelta).toFixed(2)} pts higher in quality`);
+        : (qualDelta > 0 ? `LAVA scored ${qualDelta.toFixed(2)} pts higher in quality` : `Baseline scored ${Math.abs(qualDelta).toFixed(2)} pts higher in quality`);
 
     let tradeoffPhrase;
-    if (stallDelta > 0.2 && qualDelta < -0.25) {
-        tradeoffPhrase = "There is a clear smoothness-for-quality trade-off: Candidate stepped down earlier to protect playback continuity.";
+    if (stallDelta > 0.2 && qualDelta > 0.25) {
+        tradeoffPhrase = "LAVA achieved both fewer stalls and higher average quality simultaneously.";
+    } else if (stallDelta > 0.2 && qualDelta < -0.25) {
+        tradeoffPhrase = "Smoothness-for-quality trade-off: LAVA stepped down earlier to protect playback continuity.";
     } else if (dataDelta > 1 && qualDelta < -0.25) {
-        tradeoffPhrase = "There is a data-vs-peak-quality trade-off: Candidate conserved bandwidth on lower-complexity scenes.";
+        tradeoffPhrase = "Data-vs-peak-quality trade-off: LAVA conserved bandwidth on lower-complexity scenes.";
+    } else if (stallDelta < -0.2 && qualDelta < -0.25) {
+        tradeoffPhrase = "Baseline outperformed LAVA on both buffering and average picture quality on this trace.";
     } else if (stallDelta < -0.2 && qualDelta > 0.25) {
-        tradeoffPhrase = "Candidate pushed for higher picture quality at the cost of extra buffering.";
+        tradeoffPhrase = "LAVA pushed for higher picture quality at the cost of extra buffering.";
+    } else if (dataDelta < -1 && qualDelta > 0.25 && Math.abs(stallDelta) < 0.2) {
+        tradeoffPhrase = "LAVA invested extra bandwidth into higher picture quality without adding noticeable stalls.";
     } else {
         tradeoffPhrase = "No major smoothness-vs-quality penalty occurred on this trace.";
     }
@@ -769,7 +963,7 @@ function renderAnalysis(data) {
         <div class="insight-grid">${cardsHtml}</div>
         <div class="overall-insight">
             <div class="overall-title">Overall Insight</div>
-            <p class="overall-text"><strong>${escapeHtml(bufPhrase)}</strong>, while ${escapeHtml(dataPhrase)} and ${escapeHtml(qualPhrase)}. ${escapeHtml(tradeoffPhrase)}</p>
+            <p class="overall-text"><strong>${escapeHtml(bufPhrase)}</strong> and ${escapeHtml(startPhrase)}, while ${escapeHtml(dataPhrase)} and ${escapeHtml(qualPhrase)}. ${escapeHtml(tradeoffPhrase)}</p>
             ${reasonChips ? `<div class="reason-summary" aria-label="LAVA decision driver counts">${reasonChips}</div>` : ""}
         </div>
     `;
@@ -777,7 +971,7 @@ function renderAnalysis(data) {
 
 function updateTelemetryStrip(cursor, rate, baseInfo, candInfo) {
     const traceRaw = byId("trace").value || "mobile";
-    const traceLabel = traceRaw.charAt(0).toUpperCase() + traceRaw.slice(1);
+    const traceLabel = getTraceMeta(traceRaw).label;
     const netState = rate >= 3000 ? ["Strong", "is-cyan"] : rate >= 1200 ? ["Moderate", "is-blue"] : ["Constrained", "is-amber"];
 
     const candPct = Math.min(100, Math.max(0, (candInfo.buffer / MAX_BUFFER_SCALE) * 100));
@@ -812,7 +1006,7 @@ function updateTelemetryStrip(cursor, rate, baseInfo, candInfo) {
                 <span class="tele-badge ${netState[1]}">${escapeHtml(netState[0])}</span>
             </div>
             <div class="tele-val">${rate.toFixed(0)} kbps</div>
-            <div class="tele-sub">${escapeHtml(traceLabel)} trace · ${(rate / 1000).toFixed(2)} Mbps</div>
+            <div class="tele-sub">${escapeHtml(traceLabel)} · ${(rate / 1000).toFixed(2)} Mbps</div>
         </div>
         <div class="tele-card">
             <div class="tele-top">
@@ -863,21 +1057,29 @@ let prevFlowBitrate = null;
 function renderLavaExplainer(cursor) {
     const box = byId("lava-explainer");
     if (!box || !replay?.candidate?.explanations?.length) return;
-    const idx = activeStepIndexAt(replay.candidate.steps, cursor);
+    const steps = replay.candidate.steps;
+    const idx = activeStepIndexAt(steps, cursor);
+    const step = steps[idx];
     const exp = replay.candidate.explanations[idx];
-    if (!exp) return;
+    if (!exp || !step) return;
 
+    const isTail = cursor > step.finished_at;
+    const windowLabel = isTail
+        ? `${step.started_at.toFixed(1)}–${step.finished_at.toFixed(1)} s · tail playout`
+        : `${step.started_at.toFixed(1)}–${step.finished_at.toFixed(1)} s`;
+
+    const signed = v => `${v >= 0 ? "+" : ""}${v.toFixed(3)}`;
     const cf = exp.counterfactual;
     const cfHtml = cf
         ? `<strong>Why ${exp.selected_bitrate_kbps} over ${cf.vs_bitrate_kbps} kbps?</strong>
-           <span>Margin: +${cf.margin.toFixed(3)} · Quality Δ: ${cf.delta_raw_quality_pts >= 0 ? "+" : ""}${cf.delta_raw_quality_pts.toFixed(1)} pts · Data Δ: ${cf.delta_mb >= 0 ? "+" : ""}${cf.delta_mb.toFixed(2)} MB</span>
-           <span>Buffer adv: ${cf.advantage_from_buffer.toFixed(3)} · Data adv: ${cf.advantage_from_data.toFixed(3)} · Smoothness adv: ${cf.advantage_from_smoothness.toFixed(3)}</span>`
+           <span>Margin: ${signed(cf.margin)} · Quality Δ: ${cf.delta_raw_quality_pts >= 0 ? "+" : ""}${cf.delta_raw_quality_pts.toFixed(1)} pts · Data Δ: ${cf.delta_mb >= 0 ? "+" : ""}${cf.delta_mb.toFixed(2)} MB</span>
+           <span>Buffer adv: ${signed(cf.advantage_from_buffer)} · Data adv: ${signed(cf.advantage_from_data)} · Smoothness adv: ${signed(cf.advantage_from_smoothness)}</span>`
         : `<strong>Top Quality Selected</strong><span>Network, buffer (${exp.factors.buffer_s}s), and budget support the highest tier (6000 kbps).</span>`;
 
     box.innerHTML = `
         <div class="lava-exp-head">
             <span class="lava-reason-badge">${escapeHtml(exp.reason_code)}</span>
-            <span class="tele-sub">Segment #${idx + 1} · Mode: ${escapeHtml(exp.factors.mode)} · Safe BW: ${exp.factors.c_safe_kbps} kbps · Complexity: ${exp.factors.complexity}</span>
+            <span class="tele-sub">Segment #${idx + 1} (${windowLabel}) · Mode: ${escapeHtml(exp.factors.mode)} · Safe BW: ${exp.factors.c_safe_kbps} kbps · Complexity: ${exp.factors.complexity}</span>
         </div>
         <p class="lava-plain">${escapeHtml(exp.plain_english)}</p>
         <div class="lava-exp-grid">
@@ -1034,9 +1236,9 @@ function draw() {
     context.clearRect(0, 0, width, height);
 
     const yTitles = {
-        bitrate: "Selected Bitrate & Network Bandwidth (kbps)",
-        buffer: "Playback Buffer Occupancy (seconds)",
-        stalls: "Cumulative Stall Time (seconds)",
+        bitrate: plotW < 340 ? "Bitrate & Network (kbps)" : "Selected Bitrate & Network Bandwidth (kbps)",
+        buffer: plotW < 340 ? "Buffer Depth (s)" : "Playback Buffer Occupancy (seconds)",
+        stalls: plotW < 340 ? "Cumulative Stall (s)" : "Cumulative Stall Time (seconds)",
     };
     context.fillStyle = "#cbd5e1";
     context.font = "600 12px Inter, 'Segoe UI', system-ui, sans-serif";
@@ -1154,10 +1356,14 @@ function draw() {
 
     const baseAtCursor = cumulativeAt(basePts, cursor);
     const candAtCursor = cumulativeAt(candPts, cursor);
-    for (const [val, color] of [[baseAtCursor, "#ef4444"], [candAtCursor, "#f5a623"]]) {
+    const dotsOverlap = Math.abs(yOf(baseAtCursor) - yOf(candAtCursor)) < 2;
+    for (const [val, color, radius] of [
+        [baseAtCursor, "#ef4444", dotsOverlap ? 6 : 4.5],
+        [candAtCursor, "#f5a623", dotsOverlap ? 3.5 : 4.5],
+    ]) {
         context.beginPath();
         context.fillStyle = color;
-        context.arc(cursorX, yOf(val), 4.5, 0, Math.PI * 2);
+        context.arc(cursorX, yOf(val), radius, 0, Math.PI * 2);
         context.fill();
         context.strokeStyle = "#080f1e";
         context.lineWidth = 1.5;
@@ -1201,11 +1407,12 @@ function handlePointerMove(event) {
     const baseVal = cumulativeAt(activeMap.baseline, t);
     const candVal = cumulativeAt(activeMap.candidate, t);
     const rate = networkRateAt(replay.network, t);
-    const unit = chartView === "bitrate" ? "kbps" : "s";
+    const segIdx = activeStepIndexAt(replay.candidate.steps, t) + 1;
+    const unit = chartView === "bitrate" ? "kbps" : (chartView === "buffer" ? "s buf" : "s stall");
     const fmt = v => (chartView === "bitrate" ? v.toFixed(0) : v.toFixed(2));
 
     tooltip.innerHTML =
-        `<div><strong>${t.toFixed(1)} s</strong> · ${rate.toFixed(0)} kbps</div>` +
+        `<div><strong>${t.toFixed(1)} s</strong> (Seg #${segIdx}) · ${rate.toFixed(0)} kbps net</div>` +
         `<div style="color:#fca5a5">Baseline: ${fmt(baseVal)} ${unit}</div>` +
         `<div style="color:#67e8f9">LAVA: ${fmt(candVal)} ${unit}</div>`;
     tooltip.hidden = false;
@@ -1228,6 +1435,8 @@ function handlePointerLeave() {
 
 function handleChartClick(event) {
     if (!replay || !plotBounds) return;
+    pendingGraphAnimation = false;
+    drawProgress = 1;
     const rect = canvas.getBoundingClientRect();
     const px = event.clientX - rect.left;
     const { left, right, plotW } = plotBounds;
@@ -1242,7 +1451,7 @@ function isInViewport(el) {
         return true;
     }
     const rect = el.getBoundingClientRect();
-    return rect.top < window.innerHeight * 0.94 && rect.bottom > 0;
+    return rect.top < window.innerHeight && rect.bottom > 0;
 }
 
 function revealElement(el) {
@@ -1297,7 +1506,7 @@ function observeReveals() {
                     revealObserver.unobserve(entry.target);
                 }
             });
-        }, { threshold: 0.12, rootMargin: "0px 0px -36px 0px" });
+        }, { threshold: 0.02, rootMargin: "0px 0px -10px 0px" });
     }
 
     sections.forEach(sec => {
@@ -1353,19 +1562,22 @@ async function run(userTriggered = false) {
 
     if (button) button.disabled = true;
     if (btnLabel) btnLabel.textContent = "Running…";
+    button?.classList.remove("is-pending-run");
     if (errorPanel) errorPanel.hidden = true;
     if (resultsEl) resultsEl.hidden = true;
     if (skeleton) skeleton.hidden = false;
 
     setBadge("running", "Running Simulation…");
     setAnalysisStatus("Analyzing…", false);
+    byId("status")?.classList.remove("is-stale");
     byId("status").textContent = "Running Baseline and Candidate replay…";
 
     try {
-        const clipName = byId("clip").value;
-        const traceName = byId("trace").value;
-        const modeName = byId("mode")?.value || "balanced";
-        const capRaw = byId("data-cap")?.value?.trim() || "";
+        const selected = readSelectedConfig();
+        const clipName = selected.clip;
+        const traceName = selected.trace;
+        const modeName = selected.mode;
+        const capRaw = selected.cap;
         const params = { clip: clipName, trace: traceName, mode: modeName };
         if (capRaw) {
             const capNum = Number(capRaw);
@@ -1396,8 +1608,8 @@ async function run(userTriggered = false) {
                 network: buildNetworkSeries(data.network, duration),
             },
             buffer: {
-                baseline: buildBufferSeries(data.baseline.steps, duration),
-                candidate: buildBufferSeries(data.candidate.steps, duration),
+                baseline: buildBufferSeries(data.baseline.steps, duration, data.baseline.playback_start || 0),
+                candidate: buildBufferSeries(data.candidate.steps, duration, data.candidate.playback_start || 0),
             },
         };
         const activeSeries = seriesMap[chartView] || seriesMap.stalls;
@@ -1418,10 +1630,10 @@ async function run(userTriggered = false) {
         renderAnalysis(data);
         observeReveals();
 
-        const capLabel = capRaw ? `, ${capRaw} MB cap` : "";
-        byId("status").textContent =
-            `${data.baseline.steps.length} segments simulated on "${clipName}" (${traceName} trace · LAVA ${modeName}${capLabel}).`;
-        setBadge("ready", `LAVA: ${modeName}${capLabel}`);
+        const completedConfig = { clip: clipName, trace: traceName, mode: modeName, cap: capRaw };
+        lastCompletedConfig = completedConfig;
+        const traceFriendly = getTraceMeta(traceName).label;
+        syncSelectionStatus();
 
         const graphPanel = byId("sec-analytics");
         if (!graphPanel || graphPanel.classList.contains("is-visible") || isInViewport(graphPanel)) {
@@ -1434,10 +1646,11 @@ async function run(userTriggered = false) {
         }
 
         if (userTriggered) {
-            showToast("success", "Replay completed", `${clipName} on ${traceName} trace (${data.baseline.steps.length} segments).`);
+            showToast("success", "Replay completed", `${clipName} on ${traceFriendly} (${data.baseline.steps.length} segments).`);
         }
     } catch (error) {
         replay = null;
+        lastCompletedConfig = null;
         if (skeleton) skeleton.hidden = true;
         resultsEl.hidden = true;
         if (errorPanel) {
@@ -1458,6 +1671,158 @@ async function run(userTriggered = false) {
     }
 }
 
+function syncTracePicker() {
+    const select = byId("trace");
+    const triggerIcon = byId("trace-trigger-icon");
+    const triggerTitle = byId("trace-trigger-title");
+    const triggerDesc = byId("trace-trigger-desc");
+    const menu = byId("trace-menu");
+    if (!select) return;
+
+    const meta = getTraceMeta(select.value || "mobile");
+    if (triggerIcon) {
+        triggerIcon.className = `trace-icon ${meta.tone}`;
+        triggerIcon.innerHTML = meta.icon;
+    }
+    if (triggerTitle) triggerTitle.textContent = meta.label;
+    if (triggerDesc) triggerDesc.textContent = meta.desc;
+
+    if (menu && typeof menu.querySelectorAll === "function") {
+        menu.querySelectorAll(".trace-option").forEach(opt => {
+            const selected = opt.getAttribute("data-value") === select.value;
+            opt.classList.toggle("is-selected", selected);
+            opt.setAttribute("aria-selected", selected ? "true" : "false");
+        });
+    }
+}
+
+function buildTracePicker(values) {
+    const select = byId("trace");
+    const picker = byId("trace-picker");
+    const trigger = byId("trace-trigger");
+    const menu = byId("trace-menu");
+    if (!select || !picker || !trigger || !menu) return;
+
+    const configPanel = byId("sec-simulation");
+    const closeMenu = () => {
+        menu.hidden = true;
+        trigger.setAttribute("aria-expanded", "false");
+        configPanel?.classList?.remove("is-menu-open");
+    };
+    const openMenu = () => {
+        menu.hidden = false;
+        trigger.setAttribute("aria-expanded", "true");
+        configPanel?.classList?.add("is-menu-open");
+    };
+
+    menu.innerHTML = values.map(value => {
+        const meta = getTraceMeta(value);
+        return `
+            <button type="button" class="trace-option" role="option" data-value="${escapeHtml(value)}" aria-selected="false">
+                <span class="trace-icon ${meta.tone}" aria-hidden="true">${meta.icon}</span>
+                <span class="trace-trigger-copy">
+                    <span class="trace-title">${escapeHtml(meta.label)}</span>
+                    <span class="trace-desc">${escapeHtml(meta.desc)}</span>
+                </span>
+            </button>
+        `;
+    }).join("");
+
+    if (typeof menu.querySelectorAll === "function") {
+        menu.querySelectorAll(".trace-option").forEach(opt => {
+            opt.addEventListener("click", () => {
+                const val = opt.getAttribute("data-value");
+                if (val && select.value !== val) {
+                    select.value = val;
+                    select.dispatchEvent?.(new Event("change", { bubbles: true }));
+                }
+                syncTracePicker();
+                closeMenu();
+                trigger.focus?.();
+            });
+        });
+    }
+
+    if (!picker.dataset?.bound) {
+        if (picker.dataset) picker.dataset.bound = "1";
+        trigger.addEventListener("click", () => {
+            if (menu.hidden) openMenu();
+            else closeMenu();
+        });
+        trigger.addEventListener("keydown", event => {
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                const opts = Array.from(select.options || []).map(o => o.value);
+                if (!opts.length) return;
+                const idx = opts.indexOf(select.value);
+                const nextIdx = event.key === "ArrowDown"
+                    ? (idx + 1) % opts.length
+                    : (idx - 1 + opts.length) % opts.length;
+                select.value = opts[nextIdx];
+                select.dispatchEvent?.(new Event("change", { bubbles: true }));
+                syncTracePicker();
+            } else if (event.key === "Escape") {
+                closeMenu();
+            }
+        });
+        if (typeof document.addEventListener === "function") {
+            document.addEventListener("click", event => {
+                if (!picker.contains?.(event.target)) closeMenu();
+            });
+        }
+        select.addEventListener("change", syncTracePicker);
+    }
+
+    syncTracePicker();
+}
+
+function readSelectedConfig() {
+    return {
+        clip: byId("clip")?.value || "",
+        trace: byId("trace")?.value || "",
+        mode: byId("mode")?.value || "balanced",
+        cap: byId("data-cap")?.value?.trim() || "",
+    };
+}
+
+function configsEqual(a, b) {
+    return Boolean(a && b && a.clip === b.clip && a.trace === b.trace && a.mode === b.mode && a.cap === b.cap);
+}
+
+function formatConfigLabel(cfg) {
+    const traceFriendly = getTraceMeta(cfg.trace).label;
+    const capLabel = cfg.cap ? `, ${cfg.cap} MB cap` : "";
+    return `"${cfg.clip}" (${traceFriendly} · LAVA ${cfg.mode}${capLabel})`;
+}
+
+function syncSelectionStatus() {
+    const statusEl = byId("status");
+    const runBtn = byId("run-replay-btn");
+    const current = readSelectedConfig();
+    if (!lastCompletedConfig) {
+        runBtn?.classList.remove("is-pending-run");
+        statusEl?.classList.remove("is-stale");
+        return;
+    }
+    if (configsEqual(current, lastCompletedConfig)) {
+        statusEl?.classList.remove("is-stale");
+        runBtn?.classList.remove("is-pending-run");
+        if (statusEl && replay?.baseline?.steps?.length) {
+            statusEl.textContent = `${replay.baseline.steps.length} segments simulated on ${formatConfigLabel(lastCompletedConfig)}.`;
+        }
+        const capLabel = lastCompletedConfig.cap ? `, ${lastCompletedConfig.cap} MB cap` : "";
+        setBadge("ready", `LAVA: ${lastCompletedConfig.mode}${capLabel}`);
+    } else {
+        statusEl?.classList.add("is-stale");
+        runBtn?.classList.add("is-pending-run");
+        if (statusEl) {
+            statusEl.textContent =
+                `Pending selection: ${formatConfigLabel(current)} — press Run Replay to update (showing last completed replay on ${formatConfigLabel(lastCompletedConfig)}).`;
+        }
+        setBadge("running", "Selection Changed");
+    }
+}
+
 async function start() {
     initScrollParallax();
     observeReveals();
@@ -1471,9 +1836,13 @@ async function start() {
         ]) {
             const el = byId(id);
             if (!el) continue;
-            el.replaceChildren(...values.map(value => new Option(value, value)));
+            el.replaceChildren(...values.map(value => {
+                const label = id === "trace" ? getTraceMeta(value).label : value;
+                return new Option(label, value);
+            }));
             if (values.includes(initial)) el.value = initial;
         }
+        buildTracePicker(options.traces || []);
         await run(false);
     } catch (error) {
         const skeleton = byId("loading-skeleton");
@@ -1501,6 +1870,8 @@ function stopAutoScrub() {
 
 function toggleAutoScrub() {
     if (!replay) return;
+    pendingGraphAnimation = false;
+    drawProgress = 1;
     if (scrubTimer !== null) {
         stopAutoScrub();
         return;
@@ -1520,18 +1891,33 @@ function toggleAutoScrub() {
     }, 180);
 }
 
+function snapStepCursor(timeSec) {
+    return Math.min(duration, Math.ceil(timeSec * 10 - 1e-9) / 10).toFixed(1);
+}
+
 function stepSegment(delta) {
     if (!replay?.candidate?.steps?.length) return;
+    pendingGraphAnimation = false;
+    drawProgress = 1;
     stopAutoScrub();
     const steps = replay.candidate.steps;
-    const idx = activeStepIndexAt(steps, Number(slider.value));
-    const target = Math.max(0, Math.min(steps.length - 1, idx + delta));
-    slider.value = steps[target].started_at.toFixed(1);
+    const cursor = Number(slider.value);
+    const lastStep = steps[steps.length - 1];
+    let target;
+    if (delta < 0 && cursor > lastStep.finished_at + 0.05) {
+        target = steps.length - 1;
+    } else {
+        const idx = activeStepIndexAt(steps, cursor);
+        target = Math.max(0, Math.min(steps.length - 1, idx + delta));
+    }
+    slider.value = snapStepCursor(steps[target].started_at);
     draw();
 }
 
 function jumpToKeyDifference() {
     if (!replay?.baseline?.steps?.length || !replay?.candidate?.steps?.length) return;
+    pendingGraphAnimation = false;
+    drawProgress = 1;
     stopAutoScrub();
     const baseSteps = replay.baseline.steps;
     const candSteps = replay.candidate.steps;
@@ -1546,7 +1932,7 @@ function jumpToKeyDifference() {
             bestIdx = i;
         }
     }
-    slider.value = candSteps[bestIdx].started_at.toFixed(1);
+    slider.value = snapStepCursor(candSteps[bestIdx].started_at);
     draw();
 }
 
@@ -1597,6 +1983,8 @@ function initAnimatedInteractions() {
 document.querySelectorAll(".chart-tab").forEach(tab => {
     tab.addEventListener("click", () => {
         chartView = tab.dataset.view || "bitrate";
+        pendingGraphAnimation = false;
+        drawProgress = 1;
         document.querySelectorAll(".chart-tab").forEach(btn => {
             const active = btn === tab;
             btn.classList.toggle("is-active", active);
@@ -1632,7 +2020,10 @@ document.querySelectorAll(".preset-btn").forEach(btn => {
         syncTabGlider(btn.closest(".preset-bar"), btn);
         stopAutoScrub();
         if (byId("clip") && btn.dataset.clip) byId("clip").value = btn.dataset.clip;
-        if (byId("trace") && btn.dataset.trace) byId("trace").value = btn.dataset.trace;
+        if (byId("trace") && btn.dataset.trace) {
+            byId("trace").value = btn.dataset.trace;
+            syncTracePicker();
+        }
         if (byId("mode") && btn.dataset.mode) byId("mode").value = btn.dataset.mode;
         if (byId("data-cap")) byId("data-cap").value = btn.dataset.cap || "";
         run(true);
@@ -1653,6 +2044,11 @@ controls.addEventListener("submit", event => {
     stopAutoScrub();
     run(true);
 });
+
+["clip", "trace", "mode"].forEach(id => {
+    byId(id)?.addEventListener("change", syncSelectionStatus);
+});
+byId("data-cap")?.addEventListener("input", syncSelectionStatus);
 slider.addEventListener("input", draw);
 canvas.addEventListener("mousemove", handlePointerMove);
 canvas.addEventListener("mouseleave", handlePointerLeave);

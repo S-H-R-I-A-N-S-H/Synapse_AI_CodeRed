@@ -52,7 +52,7 @@ def replay(clip, trace, policy):
         size = LEVELS[level] * SECONDS
         arrival = trace.finish(now, size)
         elapsed = arrival - now
-        recent.append(size / elapsed)
+        recent.append(size / elapsed if elapsed > 0 else trace.rate_at(now))
         stall = 0.0
         if playing:
             spent = elapsed
