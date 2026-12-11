@@ -1,0 +1,44 @@
+{
+  "clip": "animation",
+  "trace": "temp_outage",
+  "trace_kind": "synthetic",
+  "trace_path": "tests/traces/temp_outage.csv",
+  "read_trace_error": "ValueError: Trace line 3 needs finite values and positive kbps.",
+  "levels": [
+    300,
+    750,
+    1500,
+    3000,
+    6000
+  ],
+  "seconds_per_segment": 4,
+  "start_buffer_s": 8,
+  "network": [
+    [
+      0.0,
+      4000.0
+    ],
+    [
+      20.0,
+      0.0
+    ],
+    [
+      32.0,
+      4000.0
+    ]
+  ],
+  "baseline": {
+    "ok": false,
+    "error": {
+      "type": "ZeroDivisionError",
+      "message": "float division by zero"
+    }
+  },
+  "candidate": {
+    "ok": false,
+    "error": {
+      "type": "ZeroDivisionError",
+      "message": "float division by zero"
+    }
+  }
+}
