@@ -3,44 +3,78 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Smart Streaming Sim</title>
-  <link rel="stylesheet" href="./app.css">
+  <title>Smart Streaming Sim · Broadcast &amp; ABR Lab</title>
+  <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
+  <div class="bg-grid" aria-hidden="true"></div>
+
   <header class="page-header">
     <div class="header-inner">
-      <span class="eyebrow">PS-04 · PLAYBACK SIMULATOR</span>
-      <h1>Smart Streaming Sim</h1>
+      <div class="brand">
+        <span class="eyebrow">PS-04 · BROADCAST &amp; ABR ENGINEERING LAB</span>
+        <h1>Smart Streaming Sim</h1>
+      </div>
+      <div class="shortcuts-bar" aria-label="Keyboard shortcuts">
+        <span class="shortcut-chip"><kbd>Space</kbd> Play/Pause</span>
+        <span class="shortcut-chip"><kbd>&larr;</kbd><kbd>&rarr;</kbd> Step segment</span>
+        <span class="shortcut-chip"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 1x/4x/16x</span>
+      </div>
     </div>
   </header>
 
   <main class="container">
-    <section class="panel controls-panel" aria-labelledby="controls-heading">
-      <h2 id="controls-heading">Simulation Controls</h2>
-      <form id="controls-form" class="controls-grid">
-        <label class="field">
-          <span>Clip</span>
-          <select id="clip-select" name="clip" required></select>
-        </label>
-        <label class="field">
-          <span>Network trace</span>
-          <select id="trace-select" name="trace" required></select>
-        </label>
-        <label class="field">
-          <span>Policy A</span>
-          <select id="policy-a-select" name="policyA" required></select>
-        </label>
-        <label class="field">
-          <span>Policy B</span>
-          <select id="policy-b-select" name="policyB" required></select>
-        </label>
-        <label class="field">
-          <span>Device profile</span>
-          <select id="device-select" name="device" required></select>
-        </label>
-        <div class="field field-action">
-          <button id="run-btn" type="submit">Run</button>
+    <section class="panel studio-panel spotlight-card" aria-labelledby="controls-heading">
+      <div class="section-head">
+        <h2 id="controls-heading">Simulation Studio</h2>
+        <div class="studio-actions">
+          <button id="inject-drop-btn" type="button" class="btn-secondary btn-compact">Inject Tunnel Drop</button>
+          <button id="clear-drop-btn" type="button" class="btn-secondary btn-compact" hidden>Clear Drop</button>
+        </div>
+      </div>
+
+      <form id="controls-form" class="studio-form">
+        <!-- Synchronized native selects (accessible + programmatic binding) -->
+        <div class="native-sync sr-only" aria-hidden="true">
+          <select id="clip-select" name="clip" tabindex="-1"></select>
+          <select id="trace-select" name="trace" tabindex="-1"></select>
+          <select id="policy-a-select" name="policyA" tabindex="-1"></select>
+          <select id="policy-b-select" name="policyB" tabindex="-1"></select>
+          <select id="device-select" name="device" tabindex="-1"></select>
+        </div>
+
+        <div class="studio-grid">
+          <div class="control-block">
+            <span class="control-label">Video Clip (4 s segments)</span>
+            <div id="clip-pills" class="pill-group" role="group" aria-label="Clip"></div>
+          </div>
+
+          <div class="control-block">
+            <span class="control-label">Policy A <span class="dot dot-a"></span></span>
+            <div id="policy-a-pills" class="pill-group" role="group" aria-label="Policy A"></div>
+          </div>
+
+          <div class="control-block">
+            <span class="control-label">Policy B <span class="dot dot-b"></span></span>
+            <div id="policy-b-pills" class="pill-group" role="group" aria-label="Policy B"></div>
+          </div>
+
+          <div class="control-block">
+            <span class="control-label">Device Profile</span>
+            <div id="device-pills" class="pill-group" role="group" aria-label="Device profile"></div>
+          </div>
+
+          <div class="control-block control-run">
+            <button id="run-btn" type="submit" class="btn-run">
+              <span class="btn-run-label">Run Simulation</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="trace-block">
+          <span class="control-label">Network Trace (with bandwidth sparkline)</span>
+          <div id="trace-cards" class="trace-grid" role="group" aria-label="Network trace"></div>
         </div>
       </form>
 
@@ -49,21 +83,23 @@
       </p>
 
       <div class="uploads-grid">
-        <div class="upload-box">
-          <label class="upload-control">
-            <span>Upload network trace CSV (<code>time_s,kbps</code>)</span>
+        <div class="dropzone" id="trace-dropzone">
+          <label class="dropzone-label" for="trace-upload">
+            <span class="dropzone-title">Network Trace CSV</span>
+            <span class="dropzone-hint">Drop <code>time_s,kbps</code> CSV or click to browse</span>
             <input id="trace-upload" type="file" accept=".csv,text/csv">
           </label>
           <p id="upload-status" class="upload-status" role="status" aria-live="polite"></p>
         </div>
 
-        <div class="upload-box">
-          <div class="upload-inline">
-            <label class="upload-control">
-              <span>Import quality table CSV (<code>clip,level,vmaf</code>)</span>
+        <div class="dropzone" id="vmaf-dropzone">
+          <div class="dropzone-top">
+            <label class="dropzone-label" for="vmaf-upload">
+              <span class="dropzone-title">Quality Table CSV (VMAF)</span>
+              <span class="dropzone-hint">Drop <code>clip,level,vmaf</code> CSV or click to browse</span>
               <input id="vmaf-upload" type="file" accept=".csv,text/csv">
             </label>
-            <button id="vmaf-clear-btn" type="button" class="btn-secondary" hidden>Use proxy</button>
+            <button id="vmaf-clear-btn" type="button" class="btn-secondary btn-compact" hidden>Use proxy</button>
           </div>
           <p id="vmaf-status" class="upload-status" role="status" aria-live="polite">Quality scores: proxy</p>
         </div>
@@ -72,13 +108,183 @@
       <p id="status" class="status" role="status" aria-live="polite">Loading bundled clips and traces…</p>
     </section>
 
-    <section id="empty-state" class="panel empty-state" hidden aria-live="polite">
+    <section id="empty-state" class="panel empty-state spotlight-card" hidden aria-live="polite">
       <h2>No simulation data to display</h2>
       <p id="empty-message">Select a clip and trace, or upload a valid CSV trace to run a simulation.</p>
     </section>
 
     <div id="results" class="results-stack" hidden>
-      <section class="panel summary-panel" aria-labelledby="summary-heading">
+      <!-- Sticky Split-Stage: Preview Viewport + Transport HUD + Synchronized Timeline -->
+      <div class="split-stage">
+        <div class="stage-dock">
+          <section class="panel preview-panel spotlight-card" aria-labelledby="preview-heading">
+            <div class="section-head">
+              <div>
+                <h2 id="preview-heading">Quality &amp; Stall Preview</h2>
+                <span class="disclaimer">Illustration, not real video</span>
+              </div>
+              <div class="view-toggle" role="group" aria-label="Preview layout">
+                <button id="mode-wipe-btn" type="button" class="btn-toggle" aria-pressed="true">Wipe</button>
+                <button id="mode-dual-btn" type="button" class="btn-toggle" aria-pressed="false">Dual</button>
+              </div>
+            </div>
+
+            <div id="device-bezel" class="device-bezel" data-device="tv">
+              <div class="bezel-chrome">
+                <span class="bezel-cam" aria-hidden="true"></span>
+                <span class="bezel-tag" id="bezel-cap-label">TV · 6000 kbps cap</span>
+              </div>
+
+              <div id="preview-stage" class="preview-stage mode-wipe">
+                <figure class="preview-pane preview-pane-a">
+                  <figcaption class="preview-caption">
+                    <span class="col-a" id="preview-title-a">A: Baseline</span>
+                    <span class="preview-meta" id="preview-meta-a">—</span>
+                  </figcaption>
+                  <div class="preview-canvas-wrap" id="preview-wrap-a">
+                    <canvas id="preview-a" class="preview-canvas" width="320" height="180" aria-label="Policy A visual quality preview"></canvas>
+                  </div>
+                </figure>
+
+                <figure class="preview-pane preview-pane-b">
+                  <figcaption class="preview-caption">
+                    <span class="col-b" id="preview-title-b">B: Adaptive</span>
+                    <span class="preview-meta" id="preview-meta-b">—</span>
+                  </figcaption>
+                  <div class="preview-canvas-wrap" id="preview-wrap-b">
+                    <canvas id="preview-b" class="preview-canvas" width="320" height="180" aria-label="Policy B visual quality preview"></canvas>
+                  </div>
+                </figure>
+
+                <div class="crt-scanlines" aria-hidden="true"></div>
+                <div id="wipe-divider" class="wipe-divider" aria-hidden="true">
+                  <span class="wipe-knob">&#8596;</span>
+                </div>
+                <input id="wipe-slider" class="wipe-slider" type="range" min="5" max="95" value="50" aria-label="Before and after policy wipe slider">
+              </div>
+            </div>
+
+            <!-- Liquid Buffer Tank Gauges -->
+            <div class="tanks-grid">
+              <div class="tank-card">
+                <div class="tank-head">
+                  <span class="col-a">Buffer Tank A</span>
+                  <strong id="tank-a-val">0.00 s</strong>
+                </div>
+                <div class="tank-shell">
+                  <svg class="tank-svg" viewBox="0 0 200 28" preserveAspectRatio="none" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="grad-a" x1="0" x2="1" y1="0" y2="0">
+                        <stop offset="0%" stop-color="#0284c7"/>
+                        <stop offset="100%" stop-color="#38bdf8"/>
+                      </linearGradient>
+                    </defs>
+                    <path id="tank-a-wave" class="tank-wave" fill="url(#grad-a)" d="M0,28 L0,14 Q50,10 100,14 T200,14 L200,28 Z"/>
+                  </svg>
+                </div>
+              </div>
+
+              <div class="tank-card">
+                <div class="tank-head">
+                  <span class="col-b">Buffer Tank B</span>
+                  <strong id="tank-b-val">0.00 s</strong>
+                </div>
+                <div class="tank-shell">
+                  <svg class="tank-svg" viewBox="0 0 200 28" preserveAspectRatio="none" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="grad-b" x1="0" x2="1" y1="0" y2="0">
+                        <stop offset="0%" stop-color="#059669"/>
+                        <stop offset="100%" stop-color="#34d399"/>
+                      </linearGradient>
+                    </defs>
+                    <path id="tank-b-wave" class="tank-wave" fill="url(#grad-b)" d="M0,28 L0,14 Q50,10 100,14 T200,14 L200,28 Z"/>
+                  </svg>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel transport-hud glass-hud" aria-label="Playback Transport and Telemetry">
+            <div class="transport">
+              <div class="transport-buttons">
+                <button id="play-btn" type="button" class="btn-secondary btn-compact">Play</button>
+                <button id="pause-btn" type="button" class="btn-secondary btn-compact" disabled>Pause</button>
+                <button id="prev-event-btn" type="button" class="btn-secondary btn-compact" title="Previous stall or switch">Prev Event</button>
+                <button id="next-event-btn" type="button" class="btn-secondary btn-compact" title="Next stall or switch">Next Event</button>
+              </div>
+              <div class="speed-group" role="group" aria-label="Playback speed">
+                <button type="button" class="btn-speed" data-speed="1" aria-pressed="true">1x</button>
+                <button type="button" class="btn-speed" data-speed="4" aria-pressed="false">4x</button>
+                <button type="button" class="btn-speed" data-speed="16" aria-pressed="false">16x</button>
+              </div>
+              <label class="scrubber-input">
+                <span class="sr-only">Inspect time</span>
+                <input id="time-slider" type="range" min="0" max="1" step="0.05" value="0">
+              </label>
+            </div>
+
+            <div class="cursor-readout" id="cursor-readout">
+              <div class="readout-cell">
+                <span class="readout-label">Cursor</span>
+                <strong id="readout-time">0.00 s</strong>
+              </div>
+              <div class="readout-cell">
+                <span class="readout-label">Network</span>
+                <strong id="readout-net">—</strong>
+              </div>
+              <div class="readout-cell">
+                <span class="readout-label col-a">Policy A</span>
+                <strong id="readout-a">—</strong>
+              </div>
+              <div class="readout-cell">
+                <span class="readout-label col-b">Policy B</span>
+                <strong id="readout-b">—</strong>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <section class="panel charts-panel spotlight-card" aria-labelledby="charts-heading">
+          <div class="charts-header">
+            <div>
+              <h2 id="charts-heading">Synchronized Multi-Track Timeline</h2>
+              <p class="timeline-sub">Drag to scrub · Click event pins to jump · Drag bandwidth track in Paint mode to inject a drop</p>
+            </div>
+            <div class="charts-controls">
+              <button id="brush-mode-btn" type="button" class="btn-secondary btn-compact" aria-pressed="false">Paint Bandwidth Drop</button>
+              <div class="legend" aria-label="Chart legend">
+                <span class="legend-item"><i class="swatch swatch-net"></i>Network</span>
+                <span class="legend-item col-a"><i class="swatch swatch-a"></i><span id="legend-a">A</span></span>
+                <span class="legend-item col-b"><i class="swatch swatch-b"></i><span id="legend-b">B</span></span>
+                <span class="legend-item legend-stall"><i class="swatch swatch-stall"></i>Stall</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="chart-frame" id="chart-frame">
+            <canvas id="timeline-canvas" role="img" aria-label="Shared time axis tracks for network kbps, buffer seconds, and selected bitrate per segment with shaded stall periods."></canvas>
+            <svg id="timeline-svg" class="timeline-svg" aria-label="Interactive telemetry overlay">
+              <defs>
+                <filter id="neon-glow" x="-10%" y="-20%" width="120%" height="140%">
+                  <feGaussianBlur stdDeviation="2.2" result="blur"/>
+                  <feMerge>
+                    <feMergeNode in="blur"/>
+                    <feMergeNode in="SourceGraphic"/>
+                  </feMerge>
+                </filter>
+              </defs>
+              <g id="svg-curves" filter="url(#neon-glow)"></g>
+              <g id="svg-pins"></g>
+              <g id="svg-brush"></g>
+              <g id="svg-playhead"></g>
+            </svg>
+            <div id="timeline-tooltip" class="timeline-tooltip glass-hud" hidden></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Summary Comparison + Scatter Plot -->
+      <section class="panel summary-panel spotlight-card" aria-labelledby="summary-heading">
         <div class="section-head">
           <h2 id="summary-heading">Summary Comparison</h2>
           <p class="summary-legend">
@@ -88,123 +294,80 @@
             <span class="badge badge-b" id="summary-label-b">Policy B</span>
           </p>
         </div>
+
         <div id="summary-cards" class="cards-grid"></div>
-        <details class="table-details">
-          <summary>Full metric table</summary>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Metric</th>
-                  <th scope="col" id="col-a" class="col-a">Policy A</th>
-                  <th scope="col" id="col-b" class="col-b">Policy B</th>
-                  <th scope="col">Delta (B − A)</th>
-                </tr>
-              </thead>
-              <tbody id="summary-body"></tbody>
-            </table>
-          </div>
-        </details>
-      </section>
 
-      <section class="panel preview-panel" aria-labelledby="preview-heading">
-        <div class="section-head">
-          <h2 id="preview-heading">Quality &amp; Stall Preview</h2>
-          <span class="disclaimer">Illustration, not real video</span>
+        <div class="summary-extras">
+          <details class="table-details">
+            <summary>Full metric table</summary>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Metric</th>
+                    <th scope="col" id="col-a" class="col-a">Policy A</th>
+                    <th scope="col" id="col-b" class="col-b">Policy B</th>
+                    <th scope="col">Delta (B − A)</th>
+                  </tr>
+                </thead>
+                <tbody id="summary-body"></tbody>
+              </table>
+            </div>
+          </details>
+
+          <button id="scatter-toggle-btn" type="button" class="btn-secondary btn-compact" aria-expanded="false">Show Quality vs. Data Scatter</button>
         </div>
-        <div class="preview-grid">
-          <figure class="preview-card">
-            <figcaption class="preview-caption">
-              <span class="col-a" id="preview-title-a">Policy A</span>
-              <span class="preview-meta" id="preview-meta-a">—</span>
-            </figcaption>
-            <canvas id="preview-a" class="preview-canvas" width="320" height="180" aria-label="Policy A visual quality preview"></canvas>
-          </figure>
-          <figure class="preview-card">
-            <figcaption class="preview-caption">
-              <span class="col-b" id="preview-title-b">Policy B</span>
-              <span class="preview-meta" id="preview-meta-b">—</span>
-            </figcaption>
-            <canvas id="preview-b" class="preview-canvas" width="320" height="180" aria-label="Policy B visual quality preview"></canvas>
-          </figure>
+
+        <div id="scatter-panel" class="scatter-panel" hidden>
+          <div class="section-head">
+            <h3>Quality vs. Data (MB) Efficiency Trade-Off</h3>
+            <span class="scatter-hint" id="scatter-readout">Hover a point to inspect run efficiency</span>
+          </div>
+          <svg id="scatter-svg" class="scatter-svg" viewBox="0 0 640 240" role="img" aria-label="Scatter plot comparing Mean Quality versus Data Used in MB"></svg>
         </div>
       </section>
 
-      <section class="panel charts-panel" aria-labelledby="charts-heading">
-        <div class="charts-header">
-          <h2 id="charts-heading">Playback Timeline</h2>
-          <div class="legend" aria-label="Chart legend">
-            <span class="legend-item"><i class="swatch swatch-net"></i>Network (kbps)</span>
-            <span class="legend-item col-a"><i class="swatch swatch-a"></i><span id="legend-a">Policy A</span></span>
-            <span class="legend-item col-b"><i class="swatch swatch-b"></i><span id="legend-b">Policy B</span></span>
-            <span class="legend-item legend-stall"><i class="swatch swatch-stall"></i>Stall period</span>
-          </div>
-        </div>
-
-        <div class="chart-frame">
-          <canvas id="timeline-canvas" role="img" aria-label="Shared time axis charts for network kbps, buffer seconds, and selected bitrate per segment with shaded stall periods."></canvas>
-        </div>
-
-        <div class="transport">
-          <div class="transport-buttons">
-            <button id="play-btn" type="button" class="btn-secondary">Play</button>
-            <button id="pause-btn" type="button" class="btn-secondary" disabled>Pause</button>
-          </div>
-          <div class="speed-group" role="group" aria-label="Playback speed">
-            <button type="button" class="btn-speed" data-speed="1" aria-pressed="true">1x</button>
-            <button type="button" class="btn-speed" data-speed="4" aria-pressed="false">4x</button>
-            <button type="button" class="btn-speed" data-speed="16" aria-pressed="false">16x</button>
-          </div>
-          <label class="scrubber-input">
-            <span class="sr-only">Inspect time</span>
-            <input id="time-slider" type="range" min="0" max="1" step="0.05" value="0">
-          </label>
-        </div>
-
-        <div class="cursor-readout" id="cursor-readout">
-          <div class="readout-cell">
-            <span class="readout-label">Cursor</span>
-            <strong id="readout-time">0.00 s</strong>
-          </div>
-          <div class="readout-cell">
-            <span class="readout-label">Network</span>
-            <strong id="readout-net">—</strong>
-          </div>
-          <div class="readout-cell">
-            <span class="readout-label col-a">Policy A</span>
-            <strong id="readout-a">—</strong>
-          </div>
-          <div class="readout-cell">
-            <span class="readout-label col-b">Policy B</span>
-            <strong id="readout-b">—</strong>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel compare-panel" aria-labelledby="compare-heading">
+      <!-- Interactive Benchmark Matrix -->
+      <section class="panel compare-panel spotlight-card" aria-labelledby="compare-heading">
         <div class="section-head">
           <div>
-            <h2 id="compare-heading">Compare View (All Policies &times; Clips &times; Traces)</h2>
+            <h2 id="compare-heading">Benchmark Matrix (All Policies &times; Clips &times; Traces)</h2>
             <p class="compare-subtitle" id="compare-subtitle">—</p>
           </div>
-          <button id="export-csv-btn" type="button" class="btn-secondary">Export Compare CSV</button>
+          <button id="export-csv-btn" type="button" class="btn-secondary btn-compact">Export Compare CSV</button>
         </div>
+
+        <div class="matrix-filters" aria-label="Benchmark matrix filters">
+          <div class="filter-group">
+            <span class="filter-label">Policy</span>
+            <div id="filter-policy" class="pill-group pill-group-sm"></div>
+          </div>
+          <div class="filter-group">
+            <span class="filter-label">Clip</span>
+            <div id="filter-clip" class="pill-group pill-group-sm"></div>
+          </div>
+          <div class="filter-group">
+            <span class="filter-label">Trace</span>
+            <div id="filter-trace" class="pill-group pill-group-sm"></div>
+          </div>
+        </div>
+
         <div class="table-wrap">
           <table id="compare-table">
             <thead>
               <tr>
-                <th scope="col">Policy</th>
-                <th scope="col">Clip</th>
-                <th scope="col">Trace</th>
+                <th scope="col"><button type="button" class="sort-btn" data-sort="policyId">Policy</button></th>
+                <th scope="col"><button type="button" class="sort-btn" data-sort="clip">Clip</button></th>
+                <th scope="col"><button type="button" class="sort-btn" data-sort="trace">Trace</button></th>
                 <th scope="col">Quality source</th>
-                <th scope="col">Mean quality</th>
-                <th scope="col">Data (MB)</th>
-                <th scope="col">Quality / MB</th>
-                <th scope="col">Startup (s)</th>
-                <th scope="col">Stalls</th>
-                <th scope="col">Stall time (s)</th>
-                <th scope="col">Stalled (%)</th>
-                <th scope="col">Switches</th>
+                <th scope="col"><button type="button" class="sort-btn" data-sort="quality">Mean quality</button></th>
+                <th scope="col"><button type="button" class="sort-btn" data-sort="transferredMb">Data (MB)</button></th>
+                <th scope="col"><button type="button" class="sort-btn" data-sort="qualityPerMb">Quality / MB</button></th>
+                <th scope="col"><button type="button" class="sort-btn" data-sort="startupS">Startup (s)</button></th>
+                <th scope="col"><button type="button" class="sort-btn" data-sort="stallCount">Stalls</button></th>
+                <th scope="col"><button type="button" class="sort-btn" data-sort="totalStallS">Stall time (s)</button></th>
+                <th scope="col"><button type="button" class="sort-btn" data-sort="rebufferRatio">Stalled (%)</button></th>
+                <th scope="col"><button type="button" class="sort-btn" data-sort="qualitySwitches">Switches</button></th>
               </tr>
             </thead>
             <tbody id="compare-body"></tbody>

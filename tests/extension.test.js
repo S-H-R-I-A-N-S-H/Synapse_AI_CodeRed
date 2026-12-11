@@ -67,7 +67,7 @@ test("app/index.html is MV3 CSP-compliant with no inline scripts, handlers, or C
   assert.equal(scriptTags[0][2].trim(), "", "no inline script content");
 
   // Referenced local assets exist.
-  assert.ok(fs.existsSync(path.join(EXT_DIR, "app", "app.css")));
+  assert.ok(fs.existsSync(path.join(EXT_DIR, "app", "styles.css")));
   assert.ok(fs.existsSync(path.join(EXT_DIR, "app", "app.js")));
 
   // Required controls, summary area, preview panel, chart area, device & VMAF & compare views exist.
@@ -79,17 +79,25 @@ test("app/index.html is MV3 CSP-compliant with no inline scripts, handlers, or C
     "device-select",
     "device-assumption",
     "run-btn",
+    "inject-drop-btn",
     "trace-upload",
     "vmaf-upload",
     "vmaf-clear-btn",
     "quality-source-badge",
     "summary-cards",
     "summary-body",
+    "scatter-svg",
     "preview-a",
     "preview-b",
+    "wipe-slider",
+    "tank-a-wave",
+    "tank-b-wave",
     "timeline-canvas",
+    "timeline-svg",
     "play-btn",
     "pause-btn",
+    "prev-event-btn",
+    "next-event-btn",
     "time-slider",
     "compare-table",
     "compare-body",
@@ -107,8 +115,9 @@ test("app/index.html is MV3 CSP-compliant with no inline scripts, handlers, or C
   for (const listenerTarget of ["clipSelect", "traceSelect", "policyASelect", "policyBSelect", "deviceSelect"]) {
     assert.match(appJs, new RegExp(`${listenerTarget}\\.addEventListener\\(["']change["']`), `${listenerTarget} must cancel/rerun on change`);
   }
-  const appCss = fs.readFileSync(path.join(EXT_DIR, "app", "app.css"), "utf8");
-  assert.match(appCss, /min-width:\s*0/, "grid items must set min-width: 0 to prevent horizontal overflow");
+  const stylesCss = fs.readFileSync(path.join(EXT_DIR, "app", "styles.css"), "utf8");
+  assert.match(stylesCss, /min-width:\s*0/, "grid items must set min-width: 0 to prevent horizontal overflow");
+  assert.match(stylesCss, /prefers-reduced-motion:\s*reduce/, "must honor prefers-reduced-motion");
 });
 
 test("all ES module imports and relative data fetch URLs resolve on disk", () => {
