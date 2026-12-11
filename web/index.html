@@ -3,59 +3,249 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Streaming Replay Desk</title>
+<title>Smart Streaming Simulator — OTT Playback Analytics</title>
 <link rel="stylesheet" href="/desk.css">
 <script src="/replay.js" defer></script>
 <script src="/player.js" defer></script>
 </head>
 <body>
-<header><span>PLAYBACK ENGINEERING</span><h1>Streaming Replay Desk</h1></header>
-<main>
-  <section class="lesson" aria-labelledby="lesson-title">
-    <div class="lesson-screen">
-      <video id="sample-video" playsinline muted preload="auto" aria-label="Animated football training drill">
-        <source src="/media/training-ground.mp4" type="video/mp4">
-      </video>
-      <p id="playback-overlay" hidden>Buffering · waiting for the next chunk</p>
-    </div>
-    <div>
-      <h2 id="lesson-title">Can the match keep playing?</h2>
-      <p>The player has 6 seconds ready when the connection slows. The next chunk takes 9 seconds in high quality or 3 seconds in lower quality.</p>
-      <div class="play-choices">
-        <button type="button" id="play-high">Play high quality</button>
-        <button type="button" id="play-low">Play lower quality</button>
-        <button type="button" id="pause-demo" disabled>Stop</button>
+<!-- Subtle Animated Ambient Background -->
+<div class="ambient-bg" aria-hidden="true">
+  <div class="ambient-orb orb-navy"></div>
+  <div class="ambient-orb orb-blue"></div>
+  <div class="ambient-orb orb-cyan"></div>
+</div>
+
+<!-- Toast Notification Stack -->
+<div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
+
+<header class="topbar" id="sec-overview">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="6 4 20 12 6 20 6 4"></polygon>
+        </svg>
       </div>
-      <p id="lesson-status" role="status">Try both choices under the same simulated slowdown.</p>
-      <details>
-        <summary>Try your own video</summary>
-        <label>Original video <input id="own-high" type="file" accept="video/*"></label>
-        <label>Lower-quality copy of the same video <input id="own-low" type="file" accept="video/*" disabled></label>
-        <button type="button" id="use-sample" hidden>Use bundled sample</button>
-      </details>
+      <div class="brand-copy">
+        <span class="eyebrow">PLAYBACK ENGINEERING</span>
+        <h1>Smart Streaming Simulator</h1>
+        <p class="subtitle">Compare fixed-rule and adaptive bitrate streaming across real network traces, buffering behavior, and picture quality trade-offs.</p>
+      </div>
     </div>
-  </section>
-  <h2 class="lab-title">Compare playback policies</h2>
-  <p>Compare policies on simulated segment profiles and network traces.</p>
-  <form id="controls">
-    <label>Segment profile <select id="clip" required></select></label>
-    <label>Network trace <select id="trace" required></select></label>
-    <button type="submit">Run replay</button>
-  </form>
-  <p id="status" role="status">Loading clips and traces…</p>
-  <section id="results" hidden aria-label="Replay results">
-    <table>
-      <caption>Playback comparison</caption>
-      <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th><th scope="col">Candidate</th></tr></thead>
-      <tbody id="metrics"></tbody>
-    </table>
-    <section class="timeline" aria-labelledby="timeline-title">
-      <h2 id="timeline-title">Playback timeline</h2>
-      <p class="legend"><span class="baseline">Baseline</span><span class="candidate">Candidate</span><span class="stall">Stall</span></p>
-      <canvas id="chart" role="img" aria-label="Aligned network bandwidth, buffer, and selected quality tracks with stall markers. Use the time slider for exact values."></canvas>
-      <label class="scrubber">Inspect time <input id="time" type="range" min="0" max="1" step="0.1" value="0"><output id="readout" for="time"></output></label>
+    <div class="status-pill" id="analytics-badge" aria-live="polite">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="analytics-badge-text">Analytics Ready</span>
+    </div>
+  </div>
+</header>
+
+<div class="app-shell">
+  <!-- Modern Responsive Sidebar / Navigation -->
+  <aside class="sidebar glass" aria-label="Dashboard sections">
+    <div class="sidebar-label">Telemetry Nav</div>
+    <nav class="side-nav" id="side-nav">
+      <a href="#sec-overview" class="nav-link is-active" data-section="sec-overview">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>Overview</span>
+      </a>
+      <a href="#sec-player" class="nav-link" data-section="sec-player">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        <span>Video Player</span>
+      </a>
+      <a href="#sec-simulation" class="nav-link" data-section="sec-simulation">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>
+        <span>Network Simulation</span>
+      </a>
+      <a href="#sec-analytics" class="nav-link" data-section="sec-analytics">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span>Performance Analytics</span>
+      </a>
+      <a href="#sec-comparison" class="nav-link" data-section="sec-comparison">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="7" rx="1"/><rect x="14" y="6" width="3" height="11" rx="1"/></svg>
+        <span>Policy Comparison</span>
+      </a>
+    </nav>
+    <div class="sidebar-legend">
+      <div class="sidebar-label">Active Policies</div>
+      <div class="policy-chip baseline"><span class="chip-dot"></span>Baseline (Fixed 75%)</div>
+      <div class="policy-chip candidate"><span class="chip-dot"></span>Candidate (Adaptive ABR)</div>
+    </div>
+  </aside>
+
+  <main class="dashboard">
+    <!-- B. Video Playback Demonstration -->
+    <section class="panel glass lesson" id="sec-player" aria-labelledby="lesson-title">
+      <div class="lesson-screen">
+        <video id="sample-video" playsinline muted preload="auto" aria-label="Animated football training drill">
+          <source src="/media/training-ground.mp4" type="video/mp4">
+        </video>
+        <div class="player-meta-bar">
+          <span id="player-quality-chip" class="player-chip">Sample Stream</span>
+          <span id="player-res-chip" class="player-chip muted" hidden></span>
+        </div>
+        <p id="playback-overlay" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Buffering · waiting for the next chunk</span>
+        </p>
+      </div>
+      <div class="lesson-body">
+        <div class="panel-tag">Interactive Playback Demo</div>
+        <h2 id="lesson-title">Why lower quality can play smoother</h2>
+        <p class="lesson-copy">The player holds <strong>6 seconds</strong> of video in buffer when the connection suddenly slows. The next segment takes <strong>9 seconds</strong> to download in high quality (leaving a 3-second stall) or <strong>3 seconds</strong> in lower quality (continuous playback).</p>
+        <div class="play-choices">
+          <button type="button" id="play-high" class="btn btn-primary">High Quality</button>
+          <button type="button" id="play-low" class="btn btn-secondary">Low Quality</button>
+          <button type="button" id="pause-demo" class="btn btn-ghost" disabled>Stop</button>
+        </div>
+        <p id="lesson-status" class="lesson-status" role="status">Try both choices under the same simulated slowdown.</p>
+        <details class="upload-box">
+          <summary>Upload your own video pair</summary>
+          <p class="upload-hint">Choose a clip longer than 6 seconds and a compressed copy (optional FFmpeg command in README).</p>
+          <div class="upload-fields">
+            <label class="field">Original video <input id="own-high" type="file" accept="video/*"></label>
+            <label class="field">Lower-quality copy <input id="own-low" type="file" accept="video/*" disabled></label>
+          </div>
+          <button type="button" id="use-sample" class="btn btn-ghost btn-sm" hidden>Restore bundled sample</button>
+        </details>
+      </div>
     </section>
-  </section>
-</main>
+
+    <!-- C. Simulation Configuration -->
+    <section class="panel glass config-panel" id="sec-simulation" aria-labelledby="config-title">
+      <div class="section-head">
+        <div>
+          <span class="section-kicker">Simulation Setup</span>
+          <h2 id="config-title" class="lab-title">Compare Playback Policies</h2>
+        </div>
+        <p class="section-desc">Run Baseline and Candidate policies side-by-side on identical video segments and network bandwidth traces.</p>
+      </div>
+      <form id="controls" class="config-form">
+        <label class="field">
+          <span>Video Profile</span>
+          <select id="clip" required></select>
+        </label>
+        <label class="field">
+          <span>Network Condition</span>
+          <select id="trace" required></select>
+        </label>
+        <div class="form-action">
+          <button type="submit" id="run-replay-btn" class="btn btn-primary">
+            <span class="btn-label">Run Replay</span>
+          </button>
+        </div>
+      </form>
+      <p id="status" class="sim-status" role="status">Loading video profiles and network traces…</p>
+    </section>
+
+    <!-- Skeleton Loading State -->
+    <section id="loading-skeleton" class="skeleton-shell" hidden aria-label="Loading replay telemetry">
+      <div class="kpi-grid">
+        <div class="skeleton-card shimmer"></div>
+        <div class="skeleton-card shimmer"></div>
+        <div class="skeleton-card shimmer"></div>
+        <div class="skeleton-card shimmer"></div>
+        <div class="skeleton-card shimmer"></div>
+        <div class="skeleton-card shimmer"></div>
+      </div>
+      <div class="panel glass skeleton-telemetry shimmer"></div>
+      <div class="panel glass skeleton-chart shimmer"></div>
+      <div class="analytics-split">
+        <div class="panel glass skeleton-table shimmer"></div>
+        <div class="panel glass skeleton-table shimmer"></div>
+      </div>
+    </section>
+
+    <!-- Error Banner State -->
+    <section id="error-panel" class="panel glass error-panel" hidden role="alert">
+      <div class="error-badge">Simulation Error</div>
+      <h2 id="error-title">Unable to complete replay</h2>
+      <p id="error-message" class="error-copy"></p>
+    </section>
+
+    <!-- Results Dashboard -->
+    <section id="results" hidden aria-label="Replay results">
+      <!-- D. Performance Summary Cards -->
+      <section id="sec-analytics" aria-labelledby="summary-title">
+        <div class="section-head compact">
+          <div>
+            <span class="section-kicker">Telemetry Overview</span>
+            <h2 id="summary-title">Performance Summary</h2>
+          </div>
+        </div>
+        <div id="kpi-grid" class="kpi-grid"></div>
+      </section>
+
+      <!-- Streaming-Specific Live Telemetry Indicators -->
+      <section class="panel glass telemetry-strip" id="telemetry-strip" aria-labelledby="telemetry-title">
+        <div class="telemetry-head">
+          <div>
+            <span class="section-kicker">Live Stream Telemetry</span>
+            <h2 id="telemetry-title">Playback Health &amp; Buffer State</h2>
+          </div>
+          <span id="health-pill" class="health-pill is-stable">Stable</span>
+        </div>
+        <div id="telemetry-grid" class="telemetry-grid"></div>
+      </section>
+
+      <!-- E. Playback Performance Graph & F. Timeline Inspector -->
+      <section class="panel glass timeline" aria-labelledby="timeline-title">
+        <div class="chart-head">
+          <div>
+            <span class="section-kicker">Buffering Telemetry</span>
+            <h2 id="timeline-title">Cumulative Buffering Time</h2>
+          </div>
+          <div class="chart-meta">
+            <span id="identical-badge" class="identical-badge" hidden>Identical curves — dashed cyan overlays solid red</span>
+            <p class="legend" aria-label="Graph legend">
+              <span class="legend-item baseline"><span class="swatch swatch-baseline" aria-hidden="true"></span>Baseline</span>
+              <span class="legend-item candidate"><span class="swatch swatch-candidate" aria-hidden="true"></span>Candidate</span>
+            </p>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="chart" role="img" aria-label="Line graph comparing cumulative buffering time in seconds over the video playback timeline for Baseline (red solid) and Candidate (cyan dashed) policies."></canvas>
+          <div id="chart-tooltip" class="chart-tooltip glass" hidden role="status"></div>
+        </div>
+        <div class="inspector">
+          <label class="scrubber" for="time">
+            <span class="scrubber-label">Playback Timeline Inspector</span>
+            <input id="time" type="range" min="0" max="1" step="0.1" value="0">
+          </label>
+          <div id="inspector-cards" class="inspector-grid"></div>
+          <output id="readout" for="time" class="readout-line"></output>
+        </div>
+      </section>
+
+      <!-- G. Automatic Performance Analysis + Comparison Table -->
+      <div class="analytics-split" id="sec-comparison">
+        <section class="panel glass analysis-panel" aria-labelledby="analysis-title">
+          <span class="section-kicker">Automated Insights</span>
+          <h2 id="analysis-title">Automatic Performance Analysis</h2>
+          <div id="analysis-content" class="analysis-content"></div>
+        </section>
+
+        <section class="panel glass table-panel" aria-labelledby="table-title">
+          <span class="section-kicker">Policy Metrics</span>
+          <h2 id="table-title">Detailed Comparison</h2>
+          <div class="table-wrap">
+            <table>
+              <caption class="sr-only">Playback comparison between Baseline and Candidate policies</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Metric</th>
+                  <th scope="col">Baseline</th>
+                  <th scope="col">Candidate</th>
+                  <th scope="col">Edge</th>
+                </tr>
+              </thead>
+              <tbody id="metrics"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+</div>
 </body>
 </html>

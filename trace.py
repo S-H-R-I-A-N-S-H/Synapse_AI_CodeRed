@@ -1,5 +1,5 @@
 import csv
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from dataclasses import dataclass
 from math import isfinite
 

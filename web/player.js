@@ -3,17 +3,38 @@
     const video = get("sample-video");
     const status = get("lesson-status");
     const overlay = get("playback-overlay");
+    const highButton = get("play-high");
     const lower = get("play-low");
     const stopButton = get("pause-demo");
     const original = get("own-high");
     const reduced = get("own-low");
     const reset = get("use-sample");
+    const qualityChip = get("player-quality-chip");
+    const resChip = get("player-res-chip");
     const sample = { high: "/media/training-ground.mp4", low: "/media/training-ground-low.mp4" };
     let sources = { ...sample };
     let choice = null;
     let reachedDrop = false;
     let stallTimer;
     let session = 0;
+
+    function notify(type, title, msg) {
+        if (typeof window !== "undefined" && typeof window.showToast === "function") {
+            window.showToast(type, title, msg);
+        }
+    }
+
+    function updateChoiceVisuals(activeQuality) {
+        highButton?.classList?.toggle("is-active-choice", activeQuality === "high");
+        lower?.classList?.toggle("is-active-choice", activeQuality === "low");
+        if (qualityChip) {
+            qualityChip.textContent = activeQuality === "high"
+                ? "High Quality"
+                : activeQuality === "low"
+                    ? "Lower Quality"
+                    : "Sample Stream";
+        }
+    }
 
     function stop() {
         session += 1;
@@ -22,6 +43,7 @@
         overlay.hidden = true;
         stopButton.disabled = true;
         choice = null;
+        updateChoiceVisuals(null);
     }
 
     function play() {
@@ -30,6 +52,7 @@
             if (session !== current) return;
             stop();
             status.textContent = "This browser couldn't play the video. Try an H.264 MP4.";
+            notify("error", "Playback error", "This browser couldn't play the video. Try an H.264 MP4.");
         });
     }
 
@@ -40,6 +63,7 @@
         reachedDrop = false;
         video.src = sources[quality];
         stopButton.disabled = false;
+        updateChoiceVisuals(quality);
         status.textContent = "Watch what happens six seconds into playback.";
         play();
     }
@@ -49,7 +73,23 @@
         sources[quality] = file ? URL.createObjectURL(file) : null;
     }
 
-    get("play-high").addEventListener("click", () => start("high"));
+    function isValidVideoFile(file) {
+        if (!file) return false;
+        if (file.type && !file.type.startsWith("video/")) return false;
+        return true;
+    }
+
+    video.addEventListener("loadedmetadata", () => {
+        if (!resChip) return;
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+            resChip.textContent = `${video.videoWidth}×${video.videoHeight}`;
+            resChip.hidden = false;
+        } else {
+            resChip.hidden = true;
+        }
+    });
+
+    highButton.addEventListener("click", () => start("high"));
     lower.addEventListener("click", () => start("low"));
     stopButton.addEventListener("click", () => {
         stop();
@@ -80,9 +120,16 @@
         status.textContent = result;
     });
     original.addEventListener("change", () => {
-        if (!original.files[0]) return;
+        const file = original.files[0];
+        if (!file) return;
+        if (!isValidVideoFile(file)) {
+            original.value = "";
+            status.textContent = "Invalid file format. Please choose a valid video file.";
+            notify("error", "Invalid video format", `${file.name} is not a supported video file.`);
+            return;
+        }
         stop();
-        replaceSource("high", original.files[0]);
+        replaceSource("high", file);
         replaceSource("low", null);
         video.src = sources.high;
         reduced.value = "";
@@ -90,12 +137,23 @@
         lower.disabled = true;
         reset.hidden = false;
         status.textContent = "Your video is ready. Add a lower-quality copy to compare both choices.";
+        notify("success", "Video uploaded", `${file.name} ready as high-quality clip.`);
     });
     reduced.addEventListener("change", () => {
+        const file = reduced.files[0];
+        if (file && !isValidVideoFile(file)) {
+            reduced.value = "";
+            status.textContent = "Invalid file format. Please choose a valid video file.";
+            notify("error", "Invalid video format", `${file.name} is not a supported video file.`);
+            return;
+        }
         stop();
-        replaceSource("low", reduced.files[0]);
+        replaceSource("low", file);
         lower.disabled = !sources.low;
-        if (sources.low) status.textContent = "Both copies are ready. The slowdown is simulated.";
+        if (sources.low) {
+            status.textContent = "Both copies are ready. The slowdown is simulated.";
+            notify("success", "Lower-quality copy uploaded", `${file.name} ready for comparison.`);
+        }
     });
     reset.addEventListener("click", () => {
         stop();
@@ -107,6 +165,8 @@
         reduced.disabled = true;
         lower.disabled = false;
         reset.hidden = true;
+        if (resChip) resChip.hidden = true;
         status.textContent = "Bundled sample restored. Select either quality to replay.";
+        notify("success", "Sample video restored", "Bundled football animation is active.");
     });
 })();

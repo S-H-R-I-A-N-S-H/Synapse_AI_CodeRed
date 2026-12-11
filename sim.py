@@ -11,6 +11,7 @@ from trace import read_trace
 
 DATA = Path(__file__).resolve().parent / "data"
 START_BUFFER = 8
+MAX_BUFFER = 12.0
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,10 @@ def replay(clip, trace, policy):
     steps, recent = [], []
     target = min(START_BUFFER, len(clip.segments) * SECONDS)
     for index, segment in enumerate(clip.segments):
+        if playing and buffer > MAX_BUFFER:
+            wait = buffer - MAX_BUFFER
+            now += wait
+            buffer = MAX_BUFFER
         state = State(index, segment.complexity, segment.quality, buffer,
                       tuple(recent[-3:]), steps[-1].level if steps else None)
         level = policy(state)
