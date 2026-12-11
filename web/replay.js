@@ -1987,6 +1987,33 @@ function initAnimatedInteractions() {
         });
     });
 
+    const topbar = document.querySelector(".topbar");
+    if (topbar) {
+        let cursorNearTop = false;
+        let hoveringTopbar = false;
+        const syncTopbar = () => {
+            const atTop = window.scrollY <= 20;
+            topbar.classList.toggle("is-visible", atTop || cursorNearTop || hoveringTopbar);
+        };
+        syncTopbar();
+        window.addEventListener("scroll", syncTopbar, { passive: true });
+        document.addEventListener("mousemove", event => {
+            const near = event.clientY <= 72;
+            if (near !== cursorNearTop) {
+                cursorNearTop = near;
+                syncTopbar();
+            }
+        }, { passive: true });
+        topbar.addEventListener("mouseenter", () => {
+            hoveringTopbar = true;
+            syncTopbar();
+        });
+        topbar.addEventListener("mouseleave", () => {
+            hoveringTopbar = false;
+            syncTopbar();
+        });
+    }
+
     if (!prefersReducedMotion()) {
         document.addEventListener("mousemove", event => {
             const card = event.target?.closest?.(".kpi-card, .flow-node");
